@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createFacade } from '../src/server.js';
 import { pkcePair } from '../src/oauth.js';
 
@@ -94,6 +94,37 @@ describe('hand-ported core tools (mocked fetch, no live Nexus)', () => {
     expect(calls[0].url).toContain('/download_link.json?');
     expect(calls[0].url).toContain('key=k');
     expect(calls[0].url).toContain('expires=123');
+  });
+
+  it('nexus_download_mod_file falls back to the native Vortex download on free accounts', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createHash } = await import('node:crypto');
+    const dir = mkdtempSync(join(tmpdir(), 'nvm-'));
+    const src = join(dir, 'source.zip');
+    writeFileSync(src, 'hello');
+    const md5 = createHash('md5').update('hello').digest('hex');
+    const bridge = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(String(url)).toContain('/rpc');
+      const body = JSON.parse(String(init?.body ?? '{}')) as { operation: string };
+      if (body.operation === 'vortex_download_nxm') return jsonResponse({ result: { started: true } });
+      return jsonResponse({
+        result: { items: [{ nexusFileId: 2, state: 'finished', path: src, md5 }] },
+      });
+    });
+    vi.stubGlobal('fetch', bridge);
+    const { calls, fetchFn } = recorder(() => jsonResponse([]));
+    const facade = createFacade({ fetchFn, env: ENV });
+    const r = await facade.callTool('nexus_download_mod_file', {
+      domain_name: 'skyrimse', mod_id: 1, file_id: 2, destination: dir,
+    });
+    expect(r.isError).toBe(false);
+    const parsed = JSON.parse(r.text) as { file: string; verified: boolean; mirror: string };
+    expect(parsed.verified).toBe(true);
+    expect(parsed.mirror).toBe('vortex-native');
+    expect(calls).toHaveLength(0);
+    vi.unstubAllGlobals();
   });
 
   it('rejects invalid domain slugs before any request', async () => {

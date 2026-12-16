@@ -189,13 +189,18 @@ describe("bridgeRpc executor: reads", () => {
     });
   });
 
-  it("vortex_downloads never returns local paths", async () => {
+  it("vortex_downloads exposes localPath and md5 for the free disk copy", async () => {
     const executor = createBridgeExecutor(fakeApi(state));
     const result = (await executor("vortex_downloads", {})) as {
       items: Array<Record<string, unknown>>;
     };
-    expect(result.items[0]).toMatchObject({ downloadId: "d1", state: "finished", nexusModId: 111 });
-    expect(JSON.stringify(result)).not.toContain("secret");
+    expect(result.items[0]).toMatchObject({
+      downloadId: "d1",
+      state: "finished",
+      nexusModId: 111,
+      path: "C:\\secret\\archive.zip",
+      md5: null,
+    });
   });
 
   it("vortex_games maps discovered games to Nexus domains", async () => {

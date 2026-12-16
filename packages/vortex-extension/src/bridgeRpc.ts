@@ -121,6 +121,7 @@ export const bridgeSchemas = {
     resolved: z.boolean().default(false),
   }),
   vortex_status: z.object({}),
+  vortex_download_root: z.object({}),
   vortex_games: z.object({}),
   vortex_profiles: z.object({ gameId: localId.optional() }),
   vortex_mods: z.object({ profileId: localId, ...page }),
@@ -130,6 +131,7 @@ export const bridgeSchemas = {
     modId: positiveId,
     fileId: positiveId,
   }),
+  vortex_download_nxm: z.object({ ...gameMod, fileId: positiveId }),
   vortex_install_download: z.object({ downloadId: localId, profileId: localId }),
   vortex_set_mod_enabled: z.object({ ...profileMod, enabled: z.boolean() }),
   vortex_deploy: z.object({ profileId: localId }),
@@ -143,6 +145,7 @@ export type BridgeExecutor = (operation: BridgeOperation, input: unknown) => Pro
 
 export const bridgeMutations = new Set<BridgeOperation>([
   "vortex_download_mod",
+  "vortex_download_nxm",
   "vortex_install_download",
   "vortex_set_mod_enabled",
   "vortex_deploy",
@@ -771,6 +774,8 @@ export function createBridgeExecutor(
               received: d["received"],
               nexusModId: ids?.["modId"],
               nexusFileId: ids?.["fileId"],
+              path: d["localPath"] ?? null,
+              md5: d["fileMD5"] ?? null,
             };
           });
         return paginate(rows, a.offset, a.limit);
@@ -935,6 +940,45 @@ export function createBridgeExecutor(
           return { gameId, modId: a.modId, removed: true, affectsAllProfiles: true };
         });
       }
+    }
+
+    if (operation === "vortex_download_nxm") {
+      // Free accounts: hand the file to Vortex over the nxm:// protocol (no key
+      // needed), then click the dialog's free "Download manually" button from the
+      // renderer DOM. No browser, no premium.
+      const a = parseBridgeInput(operation, input);
+      const url = `nxm://${a.game}/mods/${a.modId}/files/${a.fileId}`;
+      type ShellShim = { shell?: { openExternal: (u: string) => Promise<void> } };
+      const req = (globalThis as { require?: (m: string) => ShellShim }).require;
+      const el = req?.("electron");
+      if (!el?.shell) throw new AppError("no_shell", "Renderer shell.openExternal unavailable.", 501);
+      await el.shell.openExternal(url);
+      const deadline = Date.now() + 15_000;
+      for (;;) {
+        const btn = [...document.querySelectorAll("button")].find((b) =>
+          /download manually/i.test(b.textContent ?? ""),
+        );
+        if (btn) {
+          btn.click();
+          return { started: true, url };
+        }
+        if (Date.now() > deadline) {
+          throw new AppError("dialog_timeout", "Vortex did not show the Download mod dialog.", 408);
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    }
+
+    if (operation === "vortex_download_root") {
+      const st = asRecord(readState(api)["settings"]);
+      const gm = asRecord(st?.["gameMode"]);
+      const disc = asRecord(gm?.["discovered"]);
+      const g = disc ? Object.values(disc)[0] as Record<string, unknown> : null;
+      return {
+        root: st?.["downloads"] ?? st?.["downloadPath"] ?? null,
+        settingKeys: Object.keys(st ?? {}).slice(0, 40),
+        gameKeys: g ? Object.keys(g).slice(0, 40) : null,
+      };
     }
 
     if (operation.startsWith("nexus_")) {

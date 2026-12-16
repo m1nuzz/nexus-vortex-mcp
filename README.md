@@ -203,17 +203,19 @@ premium-gated per account: on a free account Vortex 2.12 answers every call with
 toast "Only available to premium users" and starts nothing, even for free files.
 Premium accounts can download straight through the MCP.
 
-Free accounts use the website path, which needs no premium:
+Free accounts download natively through Vortex itself, no browser and no premium:
 
-1. Open the mod's Files tab and click **Mod manager download** (the `...?file_id=<id>&nmm=1`
-   link). The browser hands the generated `.nxm` link to Vortex, which downloads the file.
-   An agent with browser control clicks it for you; verified live on a free account.
-2. Wait for the download to finish (`vortex_downloads` shows `state: finished`).
-3. Finish in MCP: `vortex_install_download` + `vortex_deploy`.
+1. The bridge hands the file to Vortex over the `nxm://` protocol; Vortex opens its own
+   "Download mod" dialog.
+2. The bridge clicks the dialog's free **Download manually** button from the renderer DOM
+   and Vortex's download manager fetches the file (throttled free tier).
+3. `vortex_downloads` reports `state: finished` with the local path and MD5; the facade
+   copies the file to your destination and verifies the MD5.
 
-The facade tools `nexus_get_download_link` / `nexus_download_mod_file` also accept the
-`key`/`expires` pair from a `.nxm` link for direct non-Vortex downloads on free accounts
-(same rule as upstream Talya1412/nexus-mcp).
+`nexus_download_mod_file` does all of this automatically when no `key`/`expires` is given:
+it triggers the native download (skipping the trigger when the file is already in the
+download list), waits for completion, and writes the verified file to disk. The bridge
+operations behind it are `vortex_download_nxm`, `vortex_downloads` and `vortex_download_root`.
 
 ## Development
 

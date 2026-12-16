@@ -147,6 +147,33 @@ export class VortexProxy {
     this.token = token ? token : undefined;
   }
 
+  /** POST to the extension's simple /rpc bridge (operation + input envelope). */
+  async bridge(op: string, input: Record<string, unknown>): Promise<unknown> {
+    const url = this.url.replace(/\/mcp\/?$/, '/rpc');
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
+    let response: Response;
+    try {
+      response = await this.fetchFn(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ operation: op, input }),
+        signal: AbortSignal.timeout(30_000),
+      });
+    } catch (e) {
+      throw this.unavailable(e instanceof Error ? e.message : String(e));
+    }
+    const text = await response.text().catch(() => '');
+    if (!response.ok) {
+      throw this.unavailable(`HTTP ${response.status}${text ? `: ${text.slice(0, 300)}` : ''}`);
+    }
+    const body = JSON.parse(text) as { result?: unknown; error?: { code?: string; message?: string } };
+    if (body.error) {
+      throw new Error(`${body.error.code ?? 'bridge_error'}: ${body.error.message ?? ''}`);
+    }
+    return body.result;
+  }
+
   private unavailable(cause: string): VortexUnavailableError {
     return new VortexUnavailableError(
       `Vortex extension unavailable at ${this.url}. Start Vortex with the nexus-vortex-mcp extension ` +

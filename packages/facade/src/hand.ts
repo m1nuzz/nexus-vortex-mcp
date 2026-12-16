@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, openSync, closeSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { existsSync, mkdirSync, openSync, closeSync, renameSync, unlinkSync, writeSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { NexusApiError, checkDomain, type NexusClient } from './nexus-client.js';
 import { OAUTH_AUTHORIZE_URL, pkcePair } from './oauth.js';
 import { GAME_ID_QUERY } from './types.js';
+import { VortexProxy } from './vortex-proxy.js';
 
 type Args = Record<string, unknown>;
 type Handler = (client: NexusClient, args: Args) => Promise<string>;
@@ -165,9 +166,15 @@ async function downloadModFile(client: NexusClient, args: Args): Promise<string>
   const modId = args.mod_id as number;
   const fileId = args.file_id as number;
   const destination = typeof args.destination === 'string' ? args.destination : null;
-  const key = typeof args.key === 'string' ? args.key : null;
-  const expires = typeof args.expires === 'number' ? args.expires : null;
+  let key = typeof args.key === 'string' ? args.key : null;
+  let expires = typeof args.expires === 'number' ? args.expires : null;
   const maxBytes = typeof args.max_bytes === 'number' ? args.max_bytes : 10 * 1024 * 1024 * 1024;
+  if (key === null || expires === null) {
+    // Free accounts: let Vortex download natively (nxm protocol + its own free
+    // "Download manually" button), then copy the file to disk with hash checks.
+    const viaVortex = await downloadViaVortex(domain, modId, fileId, destination);
+    if (viaVortex !== null) return viaVortex;
+  }
 
   let expectedSha256: string | null = null;
   try {
@@ -1401,6 +1408,93 @@ async function findUnrepliedComments(client: NexusClient, args: Args): Promise<s
     scanned,
     unreplied,
     hint: 'Unreplied threads are root comments without any author reply. Check each mod\'s posts tab for context.',
+  });
+}
+
+/**
+ * Free-account native path: Vortex downloads the file itself (nxm protocol +
+ * its free "Download manually" button), then we copy it to disk and verify the
+ * MD5 Vortex recorded. Returns null when the bridge or the download is absent.
+ */
+async function downloadViaVortex(
+  domain: string,
+  modId: number,
+  fileId: number,
+  destination: string | null,
+): Promise<string | null> {
+  const proxy = new VortexProxy();
+  const existing = await proxy
+    .bridge('vortex_downloads', { gameId: domain, limit: 100 })
+    .catch(() => null) as
+    | { items?: Array<{ nexusFileId?: number; state?: string }> }
+    | null;
+  const have = (existing?.items ?? []).some((d) => d.nexusFileId === fileId);
+  if (!have) {
+    try {
+      await proxy.bridge('vortex_download_nxm', { game: domain, modId, fileId });
+    } catch {
+      return null;
+    }
+  }
+  let localPath: string | null = null;
+  let fileMd5: string | null = null;
+  for (let i = 0; i < 150; i++) {
+    const res = (await proxy
+      .bridge('vortex_downloads', { gameId: domain, limit: 100 })
+      .catch(() => null)) as
+      | { items?: Array<{ nexusFileId?: number; state?: string; path?: string | null; md5?: string | null }> }
+      | null;
+    const hit = (res?.items ?? []).find((d) => d.nexusFileId === fileId && d.state === 'finished');
+    if (hit) {
+      localPath = hit.path ?? null;
+      fileMd5 = hit.md5 ?? null;
+      if (localPath && !isAbsolute(localPath)) {
+        const rootRes = (await proxy
+          .bridge('vortex_download_root', {})
+          .catch(() => null)) as { root?: { path?: string } } | null;
+        const root = rootRes?.root?.path;
+        if (root) {
+          const perGame = join(root, domain, localPath);
+          const atRoot = join(root, localPath);
+          localPath = existsSync(perGame) ? perGame : atRoot;
+        }
+      }
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  if (!localPath) return null;
+  const destDir = destination ? resolve(destination) : process.cwd();
+  try {
+    mkdirSync(destDir, { recursive: true });
+  } catch {
+    return null;
+  }
+  let filename = basename(localPath);
+  filename = [...filename]
+    .map((ch) => (ch.codePointAt(0)! < 0x20 || '<>:"/\\|?*'.includes(ch) ? '_' : ch))
+    .join('')
+    .trim()
+    .replace(/^[. ]+|[. ]+$/g, '');
+  if (!filename) filename = `${domain}_mod${modId}_file${fileId}.bin`;
+  const outPath = resolve(join(destDir, filename));
+  const src = readFileSync(localPath);
+  const md5 = createHash('md5').update(src).digest('hex');
+  if (fileMd5 !== null && md5 !== fileMd5.toLowerCase()) {
+    throw new NexusApiError(`vortex download md5 mismatch: ${md5} != ${fileMd5}`);
+  }
+  const existed = existsSync(outPath);
+  writeFileSync(outPath, src);
+  return JSON.stringify({
+    file: outPath,
+    bytes: src.length,
+    md5,
+    sha256: createHash('sha256').update(src).digest('hex'),
+    verified: fileMd5 !== null,
+    verified_note:
+      fileMd5 === null ? 'no expected hash from Vortex; digest computed only' : undefined,
+    overwrote: existed,
+    mirror: 'vortex-native',
   });
 }
 
