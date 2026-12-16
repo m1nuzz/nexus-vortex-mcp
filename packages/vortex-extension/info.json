@@ -1,0 +1,7 @@
+{
+  "name": "Vortex MCP",
+  "id": "vortex-mcp",
+  "author": "Alan Tse",
+  "version": "1.2.0",
+  "description": "Runs an MCP server inside Vortex so AI agents (Claude, etc.) can control mod installation, deployment, profiles, and load order."
+}
