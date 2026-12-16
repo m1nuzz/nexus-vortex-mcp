@@ -5,9 +5,9 @@
       "type": "local",
       "command": ["node", "C:\\path\\to\\nexus-vortex-mcp\\packages\\facade\\dist\\cli.js"],
       "environment": {
-        "NEXUS_API_KEY": "paste-your-nexus-api-key",
+        "NEXUS_API_KEY": "{env:NEXUS_API_KEY}",
         "VORTEX_MCP_PORT": "3701",
-        "VORTEX_MCP_TOKEN": "same-token-as-the-extension-if-reads-should-include-writes"
+        "VORTEX_MCP_TOKEN": "{env:VORTEX_MCP_TOKEN}"
       },
       "enabled": true
     }

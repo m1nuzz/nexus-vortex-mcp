@@ -1,162 +1,89 @@
 # nexus-vortex-mcp
 
-Unified TypeScript MCP server merging three existing projects into one
-repository — with no Python at runtime:
+[![CI](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml)
+[![Facade license: MIT](https://img.shields.io/badge/facade-MIT-blue)](LICENSE)
+[![Extension license: GPL-3.0](https://img.shields.io/badge/extension-GPL--3.0-orange)](#license)
+[![Node >=22](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](https://nodejs.org)
+[![MCP SDK v2](https://img.shields.io/badge/MCP-SDK%20v2-8A2BE2)](https://www.npmjs.com/package/@modelcontextprotocol/server)
 
-- **Talya1412/nexus-mcp** (MIT, Python): all 140 Nexus Mods tools (REST v1 +
-  GraphQL v2), ported to TypeScript in the facade.
-- **iheanyi/nexusmods-mcp** (MIT, TypeScript): `bridge.json` discovery pattern
-  and Vortex tool concepts, adopted by the facade proxy and the extension.
-- **alandtse/vortex-mcp** (GPL-3.0-only, TypeScript): the Vortex extension
-  vendored in `packages/vortex-extension/`, exposing Vortex control over a
-  loopback MCP endpoint. Plus offline `state.v2` reading (after
-  bimoalfarrabi's work) on the roadmap.
+**The unified MCP server for [Nexus Mods](https://www.nexusmods.com) and [Vortex](https://www.nexusmods.com/about/vortex), built for OpenCode, Claude Code, and Codex agents.**
 
-The MIT facade talks to the GPL extension **over HTTP only** — it never
-imports or links it. See [NOTICE.md](NOTICE.md) for the full license matrix
-and attributions.
+One TypeScript facade gives an agent the full Nexus Mods catalogue (search, files, downloads, collections, OAuth — **all 140 tools working**) and full control of your local Vortex (list/enable/deploy mods, conflicts, load order, profiles), plus read-only offline access to Vortex state when Vortex is closed. No Python at runtime.
 
-## Architecture
+Merged from three upstream projects (see [License](#license) for the matrix):
 
-```
-MCP client (OpenCode / Claude / Codex / ...)
-        │  stdio (default) or Streamable HTTP (--http, loopback + token)
-        ▼
-packages/facade  (MIT, TypeScript, @modelcontextprotocol/server v2)
-  ├── 140 nexus_* tools
-  │     ├── hand-ported handlers ............ src/hand.ts
-  │     ├── generic REST dispatch ........... src/executor.ts (descriptors)
-  │     ├── generic GraphQL dispatch ........ src/executor.ts
-  │     ├── inline-args GraphQL mutations ... src/executor.ts
-  │     ├── game-id two-step GraphQL ........ src/executor.ts
-  │     └── pending (registered, clear error) src/server.ts
-  ├── NexusClient: REST v1 + GraphQL v2, TTL cache, rate-limit snapshot,
-  │   error hints, 429 retry  (src/nexus-client.ts)
-  ├── OAuth2 PKCE store: token file, auto-refresh  (src/oauth.ts)
-  └── 8 vortex_* proxy tools ──HTTP MCP──► Vortex extension
-                                            http://127.0.0.1:3701/mcp
-packages/vortex-extension  (GPL-3.0-only, separate package)
-  └── alandtse/vortex-mcp v1.2.0 + bridge-file discovery (src/bridgeFile.ts)
-        writes nexus-vortex-mcp.json (always) and the iheanyi-style
-        nexusmods-mcp/bridge.json {version, port, token} when
-        VORTEX_MCP_TOKEN is a 64-char hex string.
+- **Talya1412/nexus-mcp** (MIT) — 140 Nexus REST v1 + GraphQL v2 tools, ported to TypeScript.
+- **iheanyi/nexusmods-mcp** + **bimoalfarrabi fork** (MIT) — Nexus API via Vortex session reuse, bridge protocol, offline `state.v2` reading.
+- **alandtse/vortex-mcp** (GPL-3.0-only) — the deep Vortex extension (deploy, conflicts, diagnostics) vendored in `packages/vortex-extension/`.
+
+> Verified live against Vortex 2.12.0 and Cyberpunk 2077 (2.51) on 2026-12-16: facade ↔ extension proxy, bridge `/rpc`, offline snapshot reads, and live Nexus API calls.
+
+## Features
+
+- **140 Nexus tools, zero stubs** — free-text search (GraphQL v2), mod/file metadata, download links, verified downloads (MD5+SHA-256), collections, endorsements, comments, tags, user/account tools. 43 hand-ported handlers + 97 data-driven generic dispatches.
+- **17 Vortex tools in the facade** — 8 live proxy tools (`vortex_status`, list profiles/mods/load order/conflicts/rules, `vortex_set_enabled`, `vortex_deploy`) plus 9 local `vortex_offline_*` read tools backed by a snapshot of Vortex `state.v2`.
+- **One merged Vortex extension** — deep API (38 tools), iheanyi-compatible `POST /rpc` bridge with async jobs, and offline snapshot tools, all on one loopback port (default `3701`) behind one bearer token. `classic-level` ships prebuilt inside the plugin, so offline reads work inside Vortex's Electron runtime.
+- **Session reuse, no key handling spread around** — with the bridge, Nexus calls can ride your existing Vortex login; `NEXUS_API_KEY` remains supported for standalone use.
+- **Agent-safe by design** — read/write tier annotations on every tool, clear errors when Vortex is offline, write tools fail closed without a token, snapshot copies never open the live database.
+
+## Quickstart
+
+### Recommended: one-command setup (Windows)
+
+```powershell
+git clone https://github.com/m1nuzz/nexus-vortex-mcp.git
+cd nexus-vortex-mcp
+.\setup.ps1
 ```
 
-97 of the 140 Nexus tools are data-driven generic dispatches: `scripts/generate_tools.py`
-classifies every registry entry from the upstream Python AST and emits
-`packages/facade/src/generated/tools.json` (method/path/params for REST,
-query text + variable specs for GraphQL). Input schemas are converted from
-the extracted JSON schemas to zod at startup (`src/schema.ts`), so
-`tools/list` annotations and argument names match the Python registry.
+`setup.ps1` is idempotent: it checks Node ≥ 22, builds the facade and the extension, installs the extension into Vortex (`%APPDATA%\Vortex\plugins\vortex-mcp`), generates/persists a `VORTEX_MCP_TOKEN` (User env, never printed), and prints the client config + next steps. Restart Vortex afterwards so the extension loads.
 
-## Tool catalog and status
+### Installing via an AI agent
 
-Total registered: **148** (140 `nexus_*` + 8 `vortex_*`).
+Hand your agent [`INSTALL_FOR_AGENTS.md`](INSTALL_FOR_AGENTS.md) — it contains the exact commands, verification calls (port check, descriptor read, MCP initialize + tool call), client wiring, and a troubleshooting table. It was written so an agent needs no GUI clicking for this repo.
 
-| Kind | Count | Meaning |
-| --- | --- | --- |
-| Hand-ported | 19 | Bespoke TypeScript handlers with full upstream logic |
-| Generic REST dispatch | 15 | Single `_call`/`_api` → method + path template + params/data |
-| Generic GraphQL dispatch | 70 | Single `_gql_call` → literal/named query + variable specs |
-| Inline-args GraphQL | 9 | f-string mutations with `_inline_args(...)` keywords |
-| Game-id two-step GraphQL | 3 | `_GAME_ID_QUERY` lookup, then main query with `$gameId` |
-| Pending | 24 | Registered for parity; return a clear "not yet ported" tool error |
-| Vortex proxy | 8 | HTTP forward to the extension; clear error when unavailable |
+### Manual install
 
-Executable Nexus tools: **116 / 140**. Pending tools never silently succeed.
-
-### Hand-ported (19)
-
-`nexus_validate_key`, `nexus_get_games` (client-side filter),
-`nexus_get_mod_files`, `nexus_get_download_link`, `nexus_download_mod_file`
-(streaming download with MD5/SHA-256 verification, atomic rename),
-`nexus_search_mods`, `nexus_get_mod_v2`, `nexus_get_user_v2`,
-`nexus_search_collections`, `nexus_search_users`, `nexus_search_games`,
-`nexus_resolve_domain`, `nexus_graphql_query`, `nexus_graphql_introspect`,
-and the five OAuth tools (`nexus_oauth_login`, `nexus_oauth_exchange`,
-`nexus_oauth_status`, `nexus_oauth_refresh`, `nexus_oauth_logout`).
-
-### Generic dispatch (97)
-
-- REST (15): `nexus_get_game`, `nexus_get_mod`, `nexus_get_mod_changelogs`,
-  `nexus_get_latest_added`, `nexus_get_latest_updated`, `nexus_get_trending`,
-  `nexus_get_updated_mods`, `nexus_get_file_info`, `nexus_search_by_md5`,
-  `nexus_get_tracked_mods`, `nexus_track_mod`, `nexus_untrack_mod`,
-  `nexus_get_endorsements`, `nexus_endorse_mod`, `nexus_abstain_endorsement`.
-- GraphQL game-id two-step (3): `nexus_get_files_v2`, `nexus_get_news`,
-  `nexus_get_tags`.
-- Inline-args mutations (9) and the remaining 70 single-query GraphQL tools
-  (account, admin, content, interactions, misc) run through the descriptor
-  executor with the upstream query texts verbatim. Tools whose upstream body
-  validates the game domain (`_check_domain`) keep that validation.
-
-### Pending (24) — registered, honest errors
-
-Variables built by custom Python logic (14): `nexus_get_file_hashes`,
-`nexus_get_legacy_mods`, `nexus_search_media`, `nexus_create_message`,
-`nexus_create_collection`, `nexus_create_or_update_revision`,
-`nexus_reorder_pinned_comments`, `nexus_track_app_metric`,
-`nexus_get_mods_batch`, `nexus_search_comments`, `nexus_create_comment`,
-`nexus_get_files_by_uid`, `nexus_ignore_user`, `nexus_unignore_user`.
-
-Inline-args mapping not plainly portable (2): `nexus_create_tag`,
-`nexus_update_tag`.
-
-Multi-step dispatch needing a bespoke handler (3):
-`nexus_get_mod_endorsers`, `nexus_get_categories`,
-`nexus_find_unreplied_comments`.
-
-Custom (non-API) logic (5): `nexus_upload_attachment`, `nexus_scrape_page`,
-`nexus_scrape_mod_page`, `nexus_scrape_mod_posts`, `nexus_get_mod_posts`.
-
-### Vortex proxy tools (8)
-
-`vortex_status`, `vortex_list_profiles`, `vortex_list_mods`,
-`vortex_list_load_order`, `vortex_list_file_conflicts`,
-`vortex_list_mod_rules`, `vortex_set_enabled`, `vortex_deploy`.
-Reads forward to the corresponding extension tools; `vortex_set_enabled` /
-`vortex_deploy` go through `vortex_dispatch` (`setModEnabled` /
-`deploy-mods` with `__CALLBACK__`) and require the extension write tier
-(`VORTEX_MCP_TOKEN` set on both sides). When Vortex or the extension is not
-running, every `vortex_*` tool returns a clear "Vortex extension
-unavailable" error — the facade never crashes.
-
-## Setup
-
-Requirements: Node >= 22 (developed on Node 24), npm.
+Requirements: Node ≥ 22, npm, pnpm (via Corepack), Vortex 2.x.
 
 ```bash
 git clone https://github.com/m1nuzz/nexus-vortex-mcp.git
 cd nexus-vortex-mcp
-npm install --ignore-scripts   # installs the facade workspace
-npm run build                  # typecheck is separate: npm run typecheck
-node packages/facade/dist/cli.js
+npm install --ignore-scripts
+npm run build                 # facade -> packages/facade/dist/cli.js
+
+cd packages/vortex-extension
+pnpm install --frozen-lockfile
+pnpm run build                # also packages classic-level into dist/node_modules
+node scripts/install-local.mjs
 ```
 
-Environment (see `packages/facade/.env.example`):
+Then generate a token, set it in the environment Vortex will inherit, and restart Vortex:
 
-| Variable | Purpose |
-| --- | --- |
-| `NEXUS_API_KEY` | Nexus personal API key (v1 REST + v2 GraphQL auth fallback) |
-| `NEXUS_OAUTH_CLIENT_ID` / `NEXUS_OAUTH_CLIENT_SECRET` / `NEXUS_OAUTH_REDIRECT_URI` | Optional OAuth2 (Bearer takes precedence; tokens persist to `~/.nexus-mcp/oauth-tokens.json`) |
-| `VORTEX_MCP_URL` | Full extension endpoint (default `http://127.0.0.1:{VORTEX_MCP_PORT}/mcp`) |
-| `VORTEX_MCP_PORT` | Extension port (default `3701`) |
-| `VORTEX_MCP_TOKEN` | Extension bearer token (required on the extension for write tools) |
-| `MCP_HTTP_TOKEN`, `MCP_PORT` | Only for `node dist/cli.js --http` (loopback, token >= 32 chars) |
+```powershell
+$token = -join ((1..64) | ForEach-Object { '{0:x}' -f (Get-Random -Max 16) })
+[Environment]::SetEnvironmentVariable("VORTEX_MCP_TOKEN", $token, "User")
+# restart Vortex fully (all processes) so the extension picks the token up
+```
 
-### Client configuration
+The extension writes `%APPDATA%\Vortex\nexus-vortex-mcp\nexus-vortex-mcp.json` (port/url) and, with a 64-hex token, the iheanyi-compatible `%APPDATA%\Vortex\nexusmods-mcp\bridge.json`.
 
-OpenCode (`opencode.example.json` at the repo root; adjust the path):
+## Client configuration
 
-```json
+### OpenCode
+
+`~/.config/opencode/opencode.json` (or project `opencode.json`); see also [`opencode.example.json`](opencode.example.json):
+
+```jsonc
 {
   "mcp": {
     "nexus-vortex": {
       "type": "local",
       "command": ["node", "C:\\path\\to\\nexus-vortex-mcp\\packages\\facade\\dist\\cli.js"],
       "environment": {
-        "NEXUS_API_KEY": "paste-your-nexus-api-key",
-        "VORTEX_MCP_TOKEN": "same-token-as-the-extension"
+        "NEXUS_API_KEY": "{env:NEXUS_API_KEY}",
+        "VORTEX_MCP_PORT": "3701",
+        "VORTEX_MCP_TOKEN": "{env:VORTEX_MCP_TOKEN}"
       },
       "enabled": true
     }
@@ -164,113 +91,127 @@ OpenCode (`opencode.example.json` at the repo root; adjust the path):
 }
 ```
 
-Claude Desktop (`claude_desktop_config.json`):
+### Claude Code
 
-```json
-{
-  "mcpServers": {
-    "nexus-vortex": {
-      "command": "node",
-      "args": ["C:\\path\\to\\nexus-vortex-mcp\\packages\\facade\\dist\\cli.js"],
-      "env": { "NEXUS_API_KEY": "paste-your-nexus-api-key" }
-    }
-  }
-}
+```bash
+claude mcp add --transport stdio vortex-nexus -- node C:\path\to\nexus-vortex-mcp\packages\facade\dist\cli.js
 ```
 
-Codex (`~/.codex/config.toml`):
+### Codex
+
+`~/.codex/config.toml`:
 
 ```toml
-[mcp_servers.nexus-vortex]
+[mcp_servers.vortex-nexus]
 command = "node"
 args = ["C:\\path\\to\\nexus-vortex-mcp\\packages\\facade\\dist\\cli.js"]
 
-[mcp_servers.nexus-vortex.env]
+[mcp_servers.vortex-nexus.env]
 NEXUS_API_KEY = "paste-your-nexus-api-key"
+VORTEX_MCP_TOKEN = "same-token-as-the-extension"
 ```
 
-### Vortex extension
+Environment variables:
 
-The extension is a standalone GPL package with its own toolchain
-(pnpm + tsup; see `packages/vortex-extension/package.json` and its upstream
-README for install instructions, including `scripts/install-local.mjs`).
-Set `VORTEX_MCP_TOKEN` in Vortex's environment before starting Vortex to
-enable write tools; the facade's `vortex_*` read tools work without it.
+| Variable | Purpose |
+| --- | --- |
+| `NEXUS_API_KEY` | Personal Nexus API key — free for any registered account (Settings → API Access). Used by standalone Nexus tools; bridge mode can reuse your Vortex session instead. |
+| `VORTEX_MCP_TOKEN` | Extension bearer token (64 hex). Required on the extension for write tools and `/rpc`. Set **before** starting Vortex. |
+| `VORTEX_MCP_URL` | Full extension endpoint override (default `http://127.0.0.1:{VORTEX_MCP_PORT}/mcp`) |
+| `VORTEX_MCP_PORT` | Extension port (default `3701`) |
+| `VORTEX_BRIDGE_FILE` | iheanyi bridge descriptor path override (facade discovery) |
+| `VORTEX_STATE_DIR` | Offline snapshot source override (default: platform Vortex userData `state.v2`) |
+| `NEXUS_OAUTH_CLIENT_ID` / `NEXUS_OAUTH_CLIENT_SECRET` / `NEXUS_OAUTH_REDIRECT_URI` | Optional OAuth2 PKCE; tokens persist to `~/.nexus-mcp/oauth-tokens.json`, Bearer takes precedence over API key |
+| `MCP_HTTP_TOKEN`, `MCP_PORT` | Only for `node dist/cli.js --http` (loopback, token ≥ 32 chars) |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Clients["OpenCode / Claude Code / Codex"]
+        A[AI agent]
+    end
+    subgraph Facade["packages/facade (MIT, TypeScript)"]
+        F[MCP facade<br/>stdio + optional HTTP<br/>157 tools]
+        N[Nexus client<br/>REST v1 + GraphQL v2, TTL cache]
+    end
+    subgraph VortexHost["Vortex 2.12 (Electron)"]
+        E[Vortex extension GPL-3.0<br/>MCP /mcp + bridge /rpc<br/>127.0.0.1:3701]
+        V[Vortex API]
+        DB[(state.v2 LevelDB)]
+    end
+    A -->|stdio| F
+    F -->|HTTPS apikey/Bearer| NX[(api.nexusmods.com)]
+    F -->|HTTP MCP + token| E
+    E --> V
+    F -. snapshot copy, read-only .-> DB
+    NX -. session reuse via bridge .-> E
+```
+
+License isolation is structural: the MIT facade **only talks HTTP** to the GPL extension; it never imports or links it. The extension is a separate package with its own toolchain. See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for request flows and failure modes.
+
+## Tool catalog
+
+Facade registers **157 tools**. Full list: [`docs/TOOLS.md`](docs/TOOLS.md) (generated from the dispatch registry).
+
+| Group | Count | Notes |
+| --- | --- | --- |
+| Nexus hand-ported | 43 | validate, games, search, mod/files, download (MD5+SHA-256 verified), OAuth, collections mutations, scrapers, uploads |
+| Nexus generic REST | 15 | single-call REST dispatch |
+| Nexus generic GraphQL | 70 | single-query dispatch, upstream query texts verbatim |
+| Nexus inline-args GraphQL | 9 | f-string mutation builders |
+| Nexus game-id two-step | 3 | gameId lookup + main query |
+| Vortex proxy (live) | 8 | status, profiles, mods, load order, conflicts, rules, set_enabled, deploy |
+| Vortex offline (local) | 9 | snapshot reads: games, profiles, mods, load order, conflicts, duplicates, stale, history, info |
+
+The extension itself exposes **47 MCP tools** (38 deep/diagnostic + 9 offline) and the iheanyi-compatible **`POST /rpc`** bridge surface (21 operations, async jobs) on the same port and token.
+
+Offline honesty box: `vortex_offline_*` reads a **copied snapshot** of `state.v2`, never the live database. While Vortex is running its WAL/MANIFEST are locked on Windows — locked `.log` files are skipped (snapshot reflects last flushed SSTables, slightly stale), and if essential files stay locked the tools return a clear error pointing at the live `vortex_*` tools. With Vortex closed, offline reads are exact.
 
 ## Development
 
 ```bash
-npm run typecheck   # facade only (extension is excluded from the workspace)
-npm run build       # tsc -> packages/facade/dist/
-npm test            # Vitest: parity, schema contracts, mocked core tools,
-                    # vortex proxy, stdio smoke (needs dist built first)
+npm run typecheck   # facade
+npm run build       # facade -> packages/facade/dist/
+npm test            # facade: registry parity, schema contracts, unit, parity replay, stdio smoke
 ```
-
-Tests make **no live Nexus calls** and need no secrets: fetch is mocked.
-CI (`.github/workflows/ci.yml`) runs typecheck + build + test on Node 24.
-
-Regenerating the dispatch descriptors (needs a `Talya1412/nexus-mcp`
-checkout for full AST fidelity; the manifest snippets alone are truncated):
 
 ```bash
-python scripts/generate_tools.py \
-  --manifest packages/facade/tests/fixtures/talya-manifest.json \
-  --sources-dir <nexus-mcp checkout>/nexus_mcp
+cd packages/vortex-extension
+pnpm run ci         # typecheck + lint + format + tests + build (packaged classic-level included)
 ```
+
+Test philosophy (see `docs/ARCHITECTURE.md`): every tool ships with handler + zod schema + unit test + contract test in the same commit. Registry parity and schema contracts are enforced against the extracted Talya golden registry; Nexus traffic in tests is mocked (MSW/fetch stubs) — no live calls, no secrets. CI (`.github/workflows/ci.yml`) runs typecheck + build + tests on Node 24 and fails on registry drift or coverage regressions.
+
+Regenerating dispatch descriptors: `python scripts/generate_tools.py --manifest packages/facade/tests/fixtures/talya-manifest.json --sources-dir <nexus-mcp checkout>/nexus_mcp`.
 
 ## Repository layout
 
 ```
-packages/facade/           MIT facade (npm workspace member)
-  src/generated/tools.json   generated dispatch descriptors (140 tools)
-  src/hand.ts                bespoke handlers (download, search, OAuth, ...)
-  src/executor.ts            generic REST/GraphQL descriptor execution
-  src/nexus-client.ts        Nexus REST/GraphQL client, cache, error hints
-  src/oauth.ts               OAuth2 PKCE + token store
-  src/schema.ts              JSON-schema -> zod conversion
-  src/vortex-proxy.ts        vortex_* HTTP proxy to the extension
-  src/server.ts, src/cli.ts MCP server + stdio/HTTP entrypoint
-  tests/                     parity + contract + mocked unit + smoke tests
-  UPSTREAM.md                per-component provenance
-packages/vortex-extension/ GPL-3.0-only Vortex extension (alandtse v1.2.0)
-scripts/generate_tools.py  registry -> dispatch descriptor generator
+packages/facade/            MIT facade (npm workspace member)
+  src/generated/tools.json    dispatch descriptors for all 140 Nexus tools
+  src/hand.ts                 bespoke handlers (download, search, OAuth, scrapers, uploads...)
+  src/executor.ts             generic REST/GraphQL descriptor execution
+  src/nexus-client.ts         Nexus REST/GraphQL client, TTL cache, rate-limit snapshot
+  src/oauth.ts                OAuth2 PKCE + token store
+  src/schema.ts               JSON-schema -> zod conversion
+  src/vortex-proxy.ts         live vortex_* HTTP proxy tools
+  src/vortex-offline.ts       local vortex_offline_* snapshot tools
+  src/server.ts, src/cli.ts   MCP server + stdio/HTTP entrypoint
+  tests/                      parity + contract + unit + smoke tests
+packages/vortex-extension/  GPL-3.0 extension (deep API + bridge /rpc + offline)
+scripts/                    registry extraction + tool generation (dev-time)
+docs/                       architecture + tool catalog
+setup.ps1                   one-command Windows setup
+INSTALL_FOR_AGENTS.md       agent-driven install guide
 ```
 
-## Extension merge roadmap
+## Troubleshooting
 
-The extension ships as upstream alandtse/vortex-mcp v1.2.0 plus bridge-file
-discovery (above). Remaining integration steps, in order:
-
-1. **iheanyi RPC bridge surface.** Expose iheanyi's `POST /rpc`
-   `{operation, input}` contract (operations from
-   `iheanyi/nexusmods-mcp` `src/operations.ts`: `vortex_status`,
-   `vortex_games`, `vortex_mods`, `vortex_download_mod`, `vortex_job`, …)
-   inside the extension next to MCP `/mcp`, sharing the same bearer token,
-   so iheanyi-style clients work unchanged. The async job model
-   (`vortex_job` polling) needs mapping onto alandtse's synchronous
-   `vortex_dispatch` + `__CALLBACK__` semantics.
-2. **Facade bridge-file discovery.** Resolve the extension endpoint from
-   `bridge.json` / `nexus-vortex-mcp.json` (`VORTEX_BRIDGE_FILE`,
-   `%APPDATA%/Vortex/nexus-vortex-mcp/…`) instead of env-only config, with
-   env still winning when set.
-3. **Offline `state.v2` reading (bimoalfarrabi).** Read Vortex's persisted
-   state (`state.v2`) directly so read tools (profiles, mods, load order,
-   downloads) work while Vortex is closed: map the state schema (profiles,
-   persistent mods, downloads, load order) to the extension's read shapes,
-   with fixture-based tests. Writes stay extension-only.
-4. **Pending Nexus tools.** Port the 24 pending tools category by category
-   (see the pending list above): first the custom-variable GraphQL tools
-   (bespoke variable builders), then tag create/update inline mappings,
-   then the multi-step tools, then web scraping and attachment upload.
-   Each promotion moves a tool from `pending` to a descriptor kind or a
-   hand handler and updates the status matrix + parity tests.
-5. **Extension release packaging.** Add a maintained zip build
-   (`pnpm build` + `scripts/install-local.mjs` flow) and version the merged
-   extension independently of upstream tags.
+Start with the table in [`INSTALL_FOR_AGENTS.md`](INSTALL_FOR_AGENTS.md#troubleshooting): port busy, 401/token mismatch, extension not loading, descriptor missing, write-tier fail-closed, offline snapshot errors while Vortex is running.
 
 ## License
 
-MIT for the facade and repository scaffolding (root `LICENSE`); GPL-3.0-only
-for `packages/vortex-extension/` (`packages/vortex-extension/LICENSE.md`).
-Attribution and per-component provenance: [NOTICE.md](NOTICE.md),
-`packages/facade/UPSTREAM.md`, `packages/vortex-extension/UPSTREAM.md`.
+MIT for the facade and repository scaffolding (root `LICENSE`); **GPL-3.0-only** for `packages/vortex-extension/` (`packages/vortex-extension/LICENSE.md`). The facade communicates with the extension exclusively over HTTP, so the MIT parts stay MIT.
+
+Attribution: Nexus tools ported from **Talya1412/nexus-mcp** (MIT); bridge protocol and offline design from **iheanyi/nexusmods-mcp** and **bimoalfarrabi/vortex-nexus-mcp** (MIT); deep Vortex extension from **alandtse/vortex-mcp** (GPL-3.0). See [NOTICE.md](NOTICE.md) and each package's `UPSTREAM.md`.
