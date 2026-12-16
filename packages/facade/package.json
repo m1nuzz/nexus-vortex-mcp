@@ -1,0 +1,33 @@
+{
+  "name": "nexus-vortex-mcp",
+  "version": "0.1.0",
+  "description": "Unified TypeScript MCP facade: all Nexus Mods tools (MIT) plus Vortex extension proxy",
+  "license": "MIT",
+  "author": "m1nuzz",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "nexus-vortex-mcp": "dist/cli.js"
+  },
+  "main": "dist/server.js",
+  "types": "dist/server.d.ts",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "^2.1.0",
+    "@modelcontextprotocol/server": "^2.2.0",
+    "zod": "^4.3.6"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.11"
+  }
+}
