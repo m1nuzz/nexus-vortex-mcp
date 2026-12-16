@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "nexus-vortex": {
+      "type": "local",
+      "command": ["node", "C:\\path\\to\\nexus-vortex-mcp\\packages\\facade\\dist\\cli.js"],
+      "environment": {
+        "NEXUS_API_KEY": "paste-your-nexus-api-key",
+        "VORTEX_MCP_PORT": "3701",
+        "VORTEX_MCP_TOKEN": "same-token-as-the-extension-if-reads-should-include-writes"
+      },
+      "enabled": true
+    }
+  }
+}

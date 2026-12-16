@@ -1,0 +1,20 @@
+{
+  "name": "nexus-vortex-mcp-workspace",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Monorepo root: unified Nexus Mods + Vortex MCP facade (MIT) and Vortex extension (GPL-3.0-only)",
+  "license": "MIT",
+  "author": "m1nuzz",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/facade"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=nexus-vortex-mcp",
+    "typecheck": "npm run typecheck --workspace=nexus-vortex-mcp",
+    "test": "npm run test --workspace=nexus-vortex-mcp",
+    "start": "npm run start --workspace=nexus-vortex-mcp"
+  }
+}
