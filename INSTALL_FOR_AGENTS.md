@@ -17,7 +17,9 @@ script; the manual commands below are the same steps, spelled out.
 | Vortex extension (GPL-3.0-only) — HTTP MCP endpoint inside Vortex | copied to `%APPDATA%\Vortex\plugins\vortex-mcp\` | inside Vortex, listens on `http://127.0.0.1:3701/mcp` |
 | Shared secret for Vortex write tools | User environment variable `VORTEX_MCP_TOKEN` (64 hex chars) | read by Vortex at startup and by the facade at launch |
 
-Tool surface after setup: **148 tools** = 140 `nexus_*` + 8 `vortex_*`.
+Tool surface after setup: **157 tools** = 140 `nexus_*` + 8 `vortex_*` +
+9 `vortex_offline_*` (facade-local offline `state.v2` reads; the extension
+registers the same 9 names on its own endpoint).
 See [docs/TOOLS.md](docs/TOOLS.md) for the catalog and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the pieces connect.
 
@@ -204,6 +206,36 @@ curl.exe -s -X POST http://127.0.0.1:3701/mcp `
     --data-raw '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vortex_describe","arguments":{}}}'
 ```
 
+### 5c-ii. Extension `vortex_offline_*` tool answers over HTTP
+
+Same endpoint and headers as 5c. `vortex_offline_info` needs a `gameId`
+(Vortex slug) — this example uses `skyrimse`; swap in a slug from your install
+(`vortex_offline_games` lists them). Send `initialize` first, then the call:
+
+```powershell
+curl.exe -s -X POST http://127.0.0.1:3701/mcp `
+    -H "Content-Type: application/json" `
+    -H "Accept: application/json, text/event-stream" `
+    -H "Authorization: Bearer $env:VORTEX_MCP_TOKEN" `
+    --data-raw '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"0.1.0"}}}'
+
+curl.exe -s -X POST http://127.0.0.1:3701/mcp `
+    -H "Content-Type: application/json" `
+    -H "Accept: application/json, text/event-stream" `
+    -H "Authorization: Bearer $env:VORTEX_MCP_TOKEN" `
+    --data-raw '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"vortex_offline_info","arguments":{"gameId":"skyrimse"}}}'
+```
+
+Expect HTTP 200 with a JSON-RPC result whose text content is a JSON object
+containing `source`, `gameId`, `path`, `store`, `installPath`, `gameVersion`,
+`deployCounter`, `needToDeploy`, and `account` (`name`, `userId`, `isPremium`,
+`isSupporter`). `source` is `"state.v2 snapshot"` when the snapshot copy was
+read; with Vortex running and `state.v2` locked, the extension falls back to
+the live Vortex API and labels `source` accordingly — success either way.
+Failure shapes: `missing_game` when `gameId` is omitted/empty, and
+`Could not snapshot Vortex state …` (see Troubleshooting) if neither the
+snapshot nor the live fallback can answer.
+
 ### 5d. Facade stdio smoke test (`tools/list` via Node)
 
 This mirrors `packages/facade/tests/smoke.test.ts` exactly (same framing and
@@ -247,7 +279,7 @@ const vortex = tools.filter((t) => t.name.startsWith('vortex_')).length;
 console.log(`total=${tools.length} nexus_*=${nexus} vortex_*=${vortex}`);
 console.log(`has nexus_search_mods: ${tools.some((t) => t.name === 'nexus_search_mods')}`);
 console.log(`has vortex_deploy: ${tools.some((t) => t.name === 'vortex_deploy')}`);
-if (tools.length !== 148 || nexus !== 140 || vortex !== 8) process.exit(1);
+if (tools.length !== 157 || nexus !== 140 || vortex !== 17) process.exit(1);
 console.log('SMOKE OK');
 '@ | Set-Content -LiteralPath $smoke -Encoding UTF8
 
@@ -257,11 +289,14 @@ node $smoke "C:\path\to\nexus-vortex-mcp\packages\facade\dist\cli.js"
 Expect:
 
 ```
-total=148 nexus_*=140 vortex_*=8
+total=157 nexus_*=140 vortex_*=17
 has nexus_search_mods: true
 has vortex_deploy: true
 SMOKE OK
 ```
+
+(`vortex_*=17` counts the 8 proxied `vortex_*` tools plus the 9
+`vortex_offline_*` tools, whose names also start with `vortex_`.)
 
 ### 5e. Optional end-to-end check through the facade
 
@@ -286,7 +321,8 @@ in the facade environment; skip it when no key is configured.
 | `node` version errors during build | Node older than 22 | Upgrade to Node >= 22 and re-run `setup.ps1` |
 | `pnpm` not found | pnpm never installed; Corepack disabled | `corepack enable` then `corepack prepare pnpm@9.15.0 --activate`, or `npm install -g pnpm@9.15.0`; open a new terminal and re-run |
 | `packages\facade\dist\cli.js` missing | Facade never built | Run `npm install --ignore-scripts` then `npm run build` at the repo root (Step 2) |
-| Smoke test 5d times out / wrong counts | Stale or partial build | Rebuild (above) and re-run; counts must be exactly 148 / 140 / 8 |
+| Smoke test 5d times out / wrong counts | Stale or partial build | Rebuild (above) and re-run; counts must be exactly 157 / 140 / 17 (17 = 8 `vortex_*` + 9 `vortex_offline_*`) |
+| `Could not snapshot Vortex state` from a `vortex_offline_*` tool | Running Vortex holds the `state.v2` LevelDB lock (active WAL/`MANIFEST`), so the snapshot copy cannot be taken. Extension `vortex_offline_*` should fall back to live Vortex API state and label `source` accordingly; facade-local `vortex_offline_*` has no live fallback and errors clearly while Vortex runs | Extension path: if you still see this error, the installed extension is stale — rebuild/reinstall it (Step 2) and fully restart Vortex, then re-run 5c-ii. Facade-local path: close Vortex and retry, or use the live `vortex_*` tools (e.g. `vortex_list_mods`) while Vortex is running |
 
 ## Undo / rollback
 

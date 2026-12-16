@@ -1,18 +1,21 @@
 # Tool catalog — nexus-vortex-mcp
 
-Total registered tools: **148** = **140 `nexus_*`** (Nexus Mods API) +
-**8 `vortex_*`** (proxied to the Vortex extension over HTTP).
+Total registered tools: **157** = **140 `nexus_*`** (Nexus Mods API) +
+**8 `vortex_*`** (proxied to the Vortex extension over HTTP) +
+**9 `vortex_offline_*`** (offline `state.v2` reads; see below).
 
 This page is a map, not the source of truth. The authoritative, complete list
 is generated at runtime and available two ways:
 
 - **Live:** MCP `tools/list` on the facade (the smoke test in
   [../INSTALL_FOR_AGENTS.md](../INSTALL_FOR_AGENTS.md) §5d does exactly this and
-  asserts the 148 / 140 / 8 counts).
+  asserts the 157 / 140 / 17 counts — 17 `vortex_*`-prefixed because the
+  9 `vortex_offline_*` names also start with `vortex_`).
 - **On disk:** `packages/facade/src/generated/tools.json` — one descriptor per
   Nexus tool with `name`, `description`, `annotations`, `inputSchema`, and
   `kind`. The 8 `vortex_*` definitions live in `packages/facade/src/vortex-proxy.ts`
-  (`VORTEX_TOOLS`) and are reproduced in full below.
+  (`VORTEX_TOOLS`) and are reproduced in full below; the 9 `vortex_offline_*`
+  definitions live in `packages/facade/src/vortex-offline.ts` (`OFFLINE_TOOLS`).
 
 To dump every Nexus tool name (and its dispatch kind) from a checkout:
 
@@ -121,6 +124,49 @@ Notes:
 - Argument ids are Vortex-local ids (profile/mod/game), not Nexus ids —
   discover them with `vortex_list_profiles` / `vortex_list_mods` first.
 
+## Offline tools (9 `vortex_offline_*`)
+
+Read-only tools over Vortex's persisted `state.v2`. The **same 9 names and
+result shapes** exist twice: facade-local in
+`packages/facade/src/vortex-offline.ts` (`OFFLINE_TOOLS`, served in the facade
+process — the ones an MCP client sees), and in the extension in
+`packages/vortex-extension/src/offlineState.ts` (registered in
+`packages/vortex-extension/src/mcpServer.ts`), reachable directly at
+`http://127.0.0.1:3701/mcp`. Both snapshot-copy `state.v2` to a temp dir and
+open the copy; neither ever opens or writes the live directory.
+
+Availability differs by host:
+
+- **Facade-local:** works with Vortex closed. While Vortex is running and
+  holds the LevelDB lock, a locked essential snapshot file makes the tool
+  return a clear `state_unavailable` error ("Could not snapshot Vortex state
+  …") — close Vortex and retry, or use the live `vortex_*` tools. There is no
+  live fallback on this path.
+- **Extension:** tries the snapshot copy first; when the copy is locked by the
+  running Vortex, it falls back to live Vortex API state instead of failing.
+  Every result's `source` field says which path answered: `"state.v2 snapshot"`
+  for the snapshot path, a live-API label for the fallback path.
+
+Most tools require `gameId` (Vortex slug, e.g. `skyrimse`); omitting it returns
+a `missing_game` error pointing at `vortex_offline_games`.
+
+| Tool | Arguments | Result shape (key fields) |
+| --- | --- | --- |
+| `vortex_offline_games` | — | `source`, `games[]` (`gameId`, `modCount`, `activeProfileId`) |
+| `vortex_offline_profiles` | `gameId?` | `source`, `profiles[]` (`profileId`, `gameId`, `name`, `lastActivated`, `active`) |
+| `vortex_offline_mods` | `gameId`, `profileId?`, `offset?` (default 0), `limit?` (default 50, max 200) | `source`, `gameId`, `profileId`, `items[]`, `total`, `enabledCount`, `nextOffset` |
+| `vortex_offline_load_order` | `gameId`, `profileId?` (defaults to active profile), `deployer?` | `source`, `gameId`, `profileId`, `kind` (`plugin`/`file-based`), `key`, `entries[]`, `total` |
+| `vortex_offline_conflicts` | `gameId`, `profileId?` | `source`, `gameId`, `profileId`, `note`, `enabledDependencyOrVariantMods[]`, `loadOrderNames[]`, `loadOrderTotal` |
+| `vortex_offline_duplicates` | `gameId` | `source`, `gameId`, `duplicateNexusMods[]`, `duplicateNames[]` |
+| `vortex_offline_stale` | `gameId` | `source`, `gameId`, `candidates[]`, `totalCandidates` |
+| `vortex_offline_history` | `limit?` (default 50, max 200) | `source`, `entries[]`, `total` |
+| `vortex_offline_info` | `gameId` | `source`, `gameId`, `path`, `store`, `installPath`, `gameVersion`, `deployCounter`, `needToDeploy`, `account` (`name`, `userId`, `isPremium`, `isSupporter`) |
+
+Snapshot results may lag live state (a locked active WAL is skipped, leaving
+the last flushed SSTables); the extension's live-API fallback reads current
+state. Writes stay on the live `vortex_*` path only — offline tools never
+mutate.
+
 ## See also
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — how calls flow client → facade → Nexus/extension.
@@ -128,3 +174,4 @@ Notes:
   (pending-tool promotion order lives there).
 - `packages/facade/src/generated/tools.json` — generated descriptors (source of truth).
 - `packages/facade/src/vortex-proxy.ts` — `VORTEX_TOOLS` definitions (source of truth above).
+- `packages/facade/src/vortex-offline.ts` — `OFFLINE_TOOLS` definitions (offline section above).

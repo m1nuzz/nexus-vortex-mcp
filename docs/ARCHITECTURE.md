@@ -16,7 +16,7 @@ flowchart LR
 
     subgraph facade["packages/facade — MIT, TypeScript"]
         CLI["dist/cli.js<br/>stdio (default) or Streamable HTTP (--http)"]
-        SRV["MCP server<br/>148 tools: 140 nexus_* + 8 vortex_*"]
+        SRV["MCP server<br/>157 tools: 140 nexus_* + 8 vortex_* + 9 vortex_offline_*"]
         NXC["NexusClient<br/>REST v1 + GraphQL v2, TTL cache,<br/>429 retry, error hints"]
         OA["OAuth2 PKCE store<br/>token file, auto-refresh"]
         VPX["VortexProxy<br/>JSON-RPC over HTTP, JSON + SSE parsing"]
@@ -34,7 +34,7 @@ flowchart LR
 
     NEXUS["api.nexusmods.com<br/>REST v1 + GraphQL v2"]
     VORTEX["Vortex application<br/>extension host + Vortex API"]
-    STATE[("state.v2<br/>Vortex persisted state<br/>(planned, offline reads)")]
+    STATE[("state.v2<br/>Vortex persisted state<br/>(snapshot-copy offline reads)")]
 
     OC -->|stdio| CLI
     CL -->|stdio| CLI
@@ -45,7 +45,8 @@ flowchart LR
 
     VPX -->|"HTTP POST /mcp<br/>initialize + tools/call"| MCP
     MCP -->|"Vortex API calls<br/>(in-process extension)"| VORTEX
-    STATE -.->|"roadmap: direct file read;<br/>writes stay extension-only"| SRV
+    STATE -.->|"facade-local vortex_offline_*: snapshot copy,<br/>best with Vortex closed; writes stay extension-only"| SRV
+    STATE -.->|"extension vortex_offline_*: snapshot copy,<br/>live-API fallback when locked"| MCP
 ```
 
 ## Components
@@ -67,6 +68,7 @@ Streamable HTTP on loopback behind `MCP_HTTP_TOKEN` (see root `README.md`).
 | `src/nexus-client.ts` | Nexus REST v1 + GraphQL v2 client: TTL cache, rate-limit snapshot, error hints, 429 retry |
 | `src/oauth.ts` | OAuth2 PKCE flow + persisted token store (Bearer takes precedence over `NEXUS_API_KEY`) |
 | `src/vortex-proxy.ts` | The 8 `vortex_*` tools: forwards each call to the extension over HTTP (see below) |
+| `src/vortex-offline.ts` | The 9 `vortex_offline_*` tools, served locally in the facade process from a snapshot copy of `state.v2` (see "Offline `state.v2` path" below) |
 
 ### Extension — `packages/vortex-extension/` (GPL-3.0-only)
 
@@ -105,6 +107,13 @@ Vortex and returns the result, which the facade parses (JSON when possible)
 and returns to the client. If Vortex or the extension is unreachable, every
 `vortex_*` tool returns a clear "Vortex extension unavailable" error — the
 facade never crashes.
+
+**Offline read** — `vortex_offline_*` tools (9, same names and result shapes on
+both sides) do not mutate anything. The facade-local copy reads a snapshot copy
+of `state.v2` in-process; the extension copy reads the same snapshot first and,
+when that copy is locked by a running Vortex, falls back to live Vortex API
+state. Both label where the data came from in the result's `source` field. See
+"Offline `state.v2` path" below.
 
 **Vortex write** — `vortex_set_enabled` and `vortex_deploy` go through the
 extension's `vortex_dispatch` (`setModEnabled`, and `deploy-mods` awaited via
@@ -151,30 +160,50 @@ Practical consequence: changes to the facade must treat the extension as a
 black-box HTTP peer (timeout, unavailable-error, SSE/JSON tolerance), and
 changes to the extension must keep the endpoint contract the proxy expects.
 
-## Offline `state.v2` path (planned)
+## Offline `state.v2` path
 
-Read tools currently require a running Vortex: they are served by the
-extension in-process, via the Vortex API. The roadmap (root `README.md`,
-"Extension merge roadmap" item 3) adds an **offline path**: reading Vortex's
-persisted `state.v2` directly (profiles, persistent mods, downloads, load
-order) so read tools keep working while Vortex is closed, mapped to the same
-read shapes the extension returns, with fixture-based tests. Two properties
-are fixed by design regardless of implementation details:
+The 9 `vortex_offline_*` tools — `vortex_offline_games`,
+`vortex_offline_profiles`, `vortex_offline_mods`, `vortex_offline_load_order`,
+`vortex_offline_conflicts`, `vortex_offline_duplicates`,
+`vortex_offline_stale`, `vortex_offline_history`, `vortex_offline_info` — read
+Vortex's persisted `state.v2` (profiles, persistent mods, load order, history)
+without mutating it. The same tool names and result shapes exist in two places,
+with different availability:
 
-- **Writes stay online.** Anything mutating (enable/disable, deploy, rules)
-  remains extension-only through the authenticated HTTP endpoint — never
-  through direct state writes.
-- **Same tool surface.** Offline reads should be indistinguishable from
-  extension reads to the MCP client, so the facade can fall back to `state.v2`
-  when the endpoint is unavailable rather than erroring.
+- **Facade-local (Vortex closed).** `packages/facade/src/vortex-offline.ts`
+  serves these tools inside the facade process. It snapshot-copies `state.v2`
+  to a temp directory, opens the copy with `classic-level`, parses it, and
+  discards the copy — the live directory is never opened directly (even a
+  read-only open would trigger WAL recovery and rewrite `CURRENT`/`MANIFEST`).
+  This path has no live fallback: while Vortex is running it holds the
+  LevelDB lock, and if an essential snapshot file stays locked after retries
+  the tool returns a clear `state_unavailable` error ("Could not snapshot
+  Vortex state …") pointing at the live `vortex_*` tools. Close Vortex, or use
+  the live tools, and retry.
+- **Extension (Vortex running).** `packages/vortex-extension/src/offlineState.ts`
+  (registered by `registerOfflineTools` in `src/mcpServer.ts`) serves the same
+  9 tools inside Vortex. It tries the same snapshot-copy read first; when the
+  copy cannot be taken because the running Vortex locks `state.v2`, it falls
+  back to live Vortex API state instead of failing.
 
-Until that lands, the dotted arrow in the diagram is the whole truth: no
-offline reads exist yet, and a stopped Vortex means `vortex_*` tools report
-unavailable.
+**Source labeling.** Every result carries a `source` field. Snapshot results
+read `"state.v2 snapshot"`; fallback results are labeled to show the data came
+from the live Vortex API rather than a snapshot, so callers can tell which
+path answered.
+
+**Staleness.** Snapshot reads are only as fresh as the copy: with Vortex
+closed the copy reflects the last flushed state; while the active WAL (`.log`)
+is locked and skipped, the snapshot reflects the last flushed SSTables and may
+lag live state slightly. The extension's live-API fallback has no such lag —
+it reads current in-process state.
+
+**Writes stay online.** Anything mutating (enable/disable, deploy, rules)
+remains extension-only through the authenticated HTTP endpoint — never through
+direct state writes, on either offline path.
 
 ## See also
 
-- [TOOLS.md](TOOLS.md) — tool catalog (148 tools) and status matrix.
+- [TOOLS.md](TOOLS.md) — tool catalog (157 tools) and status matrix.
 - [../INSTALL_FOR_AGENTS.md](../INSTALL_FOR_AGENTS.md) — setup + verification for agents.
 - Root `README.md` — upstream provenance, per-tool status lists, roadmap.
 - `NOTICE.md` — license matrix and attributions.

@@ -276,8 +276,8 @@ $steps = @(
     '',
     '4. Smoke-test both halves (full commands in INSTALL_FOR_AGENTS.md):',
     '   - curl.exe POST http://127.0.0.1:3701/mcp  (method initialize, Bearer token header)',
-    '   - node stdio tools/list against packages\facade\dist\cli.js (expect 148 tools:',
-    '     140 nexus_* + 8 vortex_*).',
+    '   - node stdio tools/list against packages\facade\dist\cli.js (expect 157 tools:',
+    '     140 nexus_* + 8 vortex_* live + 9 vortex_offline_*).',
     '',
     'Re-running this script is safe: builds overwrite their own output, the plugin copy',
     'is overwritten, and an existing VORTEX_MCP_TOKEN is kept.'
