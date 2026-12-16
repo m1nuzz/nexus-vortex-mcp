@@ -504,6 +504,9 @@ async function clickDialogButton(re: RegExp, ms: number): Promise<HTMLElement | 
   if (typeof document === "undefined") return null;
   const deadline = Date.now() + ms;
   for (;;) {
+    // Keep Vortex behind other windows for the whole dialog lifetime: the flash
+    // happens when Vortex activates itself at modal open, before any click.
+    quietVortexWindow();
     const btn = [...document.querySelectorAll("button")].find((b) =>
       re.test(b.textContent ?? ""),
     );
@@ -513,7 +516,7 @@ async function clickDialogButton(re: RegExp, ms: number): Promise<HTMLElement | 
       return btn;
     }
     if (Date.now() > deadline) return null;
-    await new Promise((r) => setTimeout(r, 250));
+    await new Promise((r) => setTimeout(r, 50));
   }
 }
 
@@ -994,17 +997,19 @@ export function createBridgeExecutor(
       await el.shell.openExternal(url);
       const deadline = Date.now() + 15_000;
       for (;;) {
+        quietVortexWindow();
         const btn = [...document.querySelectorAll("button")].find((b) =>
           /download manually/i.test(b.textContent ?? ""),
         );
         if (btn) {
           btn.click();
+          quietVortexWindow();
           return { started: true, url };
         }
         if (Date.now() > deadline) {
           throw new AppError("dialog_timeout", "Vortex did not show the Download mod dialog.", 408);
         }
-        await new Promise((r) => setTimeout(r, 250));
+        await new Promise((r) => setTimeout(r, 50));
       }
     }
 
