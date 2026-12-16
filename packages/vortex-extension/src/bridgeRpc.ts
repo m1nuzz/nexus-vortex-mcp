@@ -122,6 +122,10 @@ export const bridgeSchemas = {
   }),
   vortex_status: z.object({}),
   vortex_download_root: z.object({}),
+  vortex_dom_click: z.object({
+    text: z.string().min(1).max(80),
+    timeoutMs: z.number().int().positive().max(60_000).optional(),
+  }),
   vortex_games: z.object({}),
   vortex_profiles: z.object({ gameId: localId.optional() }),
   vortex_mods: z.object({ profileId: localId, ...page }),
@@ -495,6 +499,36 @@ function projectNexus(
   return { data, rateLimit };
 }
 
+// Press a Vortex dialog button by visible text; false when it never appears.
+async function clickDialogButton(re: RegExp, ms: number): Promise<HTMLElement | null> {
+  if (typeof document === "undefined") return null;
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const btn = [...document.querySelectorAll("button")].find((b) =>
+      re.test(b.textContent ?? ""),
+    );
+    if (btn) {
+      btn.click();
+      quietVortexWindow();
+      return btn;
+    }
+    if (Date.now() > deadline) return null;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+// Keep Vortex from flashing over other windows after bridge-driven clicks.
+function quietVortexWindow(): void {
+  try {
+    const req = (globalThis as {
+      require?: (m: string) => { remote?: { getCurrentWindow?: () => { blur?: () => void } } };
+    }).require;
+    req?.("electron")?.remote?.getCurrentWindow?.()?.blur?.();
+  } catch {
+    // Best effort only.
+  }
+}
+
 // Ask Vortex to refresh a soon-expiring OAuth token, then re-read state.
 // The refresh token itself is never copied or used here (iheanyi behavior).
 async function sessionAuth(api: IExtensionApi): Promise<NexusAuth> {
@@ -849,10 +883,15 @@ export function createBridgeExecutor(
         requireEvent(api, "start-install-download");
         return jobs.enqueue(operation, async () => {
           validate();
-          const modId = await callbackEvent(api, "start-install-download", [
+          // Vortex may ask "Install options" (replace vs variant) while the
+          // event is in flight; press the default Replace/Continue ourselves so
+          // installs stay hands-off.
+          const installPromise = callbackEvent(api, "start-install-download", [
             a.downloadId,
             { allowAutoEnable: false, profileId: a.profileId },
           ]);
+          await clickDialogButton(/continue/i, 8_000);
+          const modId = await installPromise;
           if (!modId || typeof modId === "object") {
             throw new AppError(
               "installation_canceled",
@@ -967,6 +1006,17 @@ export function createBridgeExecutor(
         }
         await new Promise((r) => setTimeout(r, 250));
       }
+    }
+
+    if (operation === "vortex_dom_click") {
+      // Click a renderer-DOM button by visible text (Vortex dialogs are React
+      // markup in the same renderer, so the bridge can press them itself).
+      const a = parseBridgeInput(operation, input);
+      const hit = await clickDialogButton(new RegExp(a.text, "i"), a.timeoutMs ?? 10_000);
+      if (!hit) {
+        throw new AppError("dialog_timeout", `No button matching /${a.text}/ appeared.`, 408);
+      }
+      return { clicked: true, text: hit.textContent?.trim() };
     }
 
     if (operation === "vortex_download_root") {
