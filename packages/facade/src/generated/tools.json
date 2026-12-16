@@ -1197,8 +1197,7 @@
    "title": "nexus_get_file_hashesArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_game_artwork",
@@ -1258,8 +1257,7 @@
    "title": "nexus_get_legacy_modsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_tags_v2",
@@ -1579,8 +1577,7 @@
    "title": "nexus_search_mediaArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_opted_in_mods",
@@ -3003,8 +3000,7 @@
    "title": "nexus_create_messageArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_close_collection_bug_report",
@@ -3252,8 +3248,7 @@
    "title": "nexus_create_collectionArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_edit_collection",
@@ -3553,8 +3548,7 @@
    "title": "nexus_create_or_update_revisionArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_update_revision",
@@ -4086,8 +4080,7 @@
    "title": "nexus_create_tagArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "inline GraphQL args mapping not found in sources"
+  "kind": "hand"
  },
  {
   "name": "nexus_update_tag",
@@ -4179,8 +4172,7 @@
    "title": "nexus_update_tagArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "inline GraphQL args mapping not found in sources"
+  "kind": "hand"
  },
  {
   "name": "nexus_discard_tag",
@@ -4585,8 +4577,7 @@
    "title": "nexus_reorder_pinned_commentsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_clear_comment_moderation_status",
@@ -4724,8 +4715,7 @@
    "title": "nexus_track_app_metricArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_block_mods_from_earning_dp",
@@ -4839,8 +4829,7 @@
    "title": "nexus_upload_attachmentArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "no portable dispatch (custom Python logic)"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_files_v2",
@@ -4924,8 +4913,7 @@
    "title": "nexus_get_mods_batchArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_mod_endorsers",
@@ -4979,8 +4967,7 @@
    "title": "nexus_get_mod_endorsersArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "3 dispatch calls; needs a bespoke handler"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_news",
@@ -5101,8 +5088,7 @@
    "title": "nexus_get_categoriesArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "3 dispatch calls; needs a bespoke handler"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_tags",
@@ -5313,8 +5299,7 @@
    "title": "nexus_search_commentsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_comment_thread",
@@ -5754,8 +5739,7 @@
    "title": "nexus_create_commentArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_edit_comment",
@@ -5908,8 +5892,7 @@
    "title": "nexus_get_files_by_uidArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_favourite_games",
@@ -5992,8 +5975,7 @@
    "title": "nexus_ignore_userArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_unignore_user",
@@ -6038,8 +6020,7 @@
    "title": "nexus_unignore_userArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "GraphQL variables are not plain prop mappings"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_blocked_tags",
@@ -6808,8 +6789,7 @@
    "title": "nexus_scrape_pageArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "no portable dispatch (custom Python logic)"
+  "kind": "hand"
  },
  {
   "name": "nexus_scrape_mod_page",
@@ -6842,8 +6822,7 @@
    "title": "nexus_scrape_mod_pageArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "no portable dispatch (custom Python logic)"
+  "kind": "hand"
  },
  {
   "name": "nexus_scrape_mod_posts",
@@ -6876,8 +6855,7 @@
    "title": "nexus_scrape_mod_postsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "no portable dispatch (custom Python logic)"
+  "kind": "hand"
  },
  {
   "name": "nexus_get_mod_posts",
@@ -6917,8 +6895,7 @@
    "title": "nexus_get_mod_postsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "no portable dispatch (custom Python logic)"
+  "kind": "hand"
  },
  {
   "name": "nexus_find_unreplied_comments",
@@ -6987,7 +6964,6 @@
    "title": "nexus_find_unreplied_commentsArguments",
    "type": "object"
   },
-  "kind": "pending",
-  "reason": "2 dispatch calls; needs a bespoke handler"
+  "kind": "hand"
  }
 ]

@@ -14,7 +14,7 @@ const manifest = JSON.parse(readFileSync(join(here, 'fixtures', 'talya-manifest.
 
 describe('registry parity vs Talya manifest', () => {
   const defs = listToolDefinitions();
-  const nexusDefs = defs.filter((d) => d.kind !== 'vortex-proxy');
+  const nexusDefs = defs.filter((d) => d.kind !== 'vortex-proxy' && d.kind !== 'vortex-offline');
 
   it('registers exactly the 140 manifest Nexus tools, in order', () => {
     expect(manifest.length).toBe(140);
@@ -36,13 +36,48 @@ describe('registry parity vs Talya manifest', () => {
     }
   });
 
-  it('adds vortex proxy tools on top', () => {
+  it('adds vortex proxy + local offline tools on top (8 proxy + 9 offline + 157 total)', () => {
     const counts = toolCounts();
-    expect(counts.total).toBe(140 + (counts['vortex-proxy'] ?? 0));
-    expect(counts['vortex-proxy']).toBeGreaterThan(0);
+    expect(counts['vortex-proxy']).toBe(8);
+    expect(counts['vortex-offline']).toBe(9);
+    expect(counts.total).toBe(157);
+    expect(counts.total).toBe(140 + 8 + 9);
     const kinds = new Set(nexusDefs.map((d) => d.kind));
-    for (const k of ['hand', 'rest', 'graphql', 'graphqlInline', 'pending']) {
+    for (const k of ['hand', 'rest', 'graphql', 'graphqlInline']) {
       expect(kinds.has(k), k).toBe(true);
+    }
+    expect(kinds.has('pending')).toBe(false);
+  });
+
+  it('registers exactly the 8 vortex proxy tools and the 9 local offline tools, in order', () => {
+    const vortex = defs.filter((d) => d.kind === 'vortex-proxy');
+    expect(vortex.map((d) => d.name)).toEqual([
+      'vortex_status',
+      'vortex_list_profiles',
+      'vortex_list_mods',
+      'vortex_list_load_order',
+      'vortex_list_file_conflicts',
+      'vortex_list_mod_rules',
+      'vortex_set_enabled',
+      'vortex_deploy',
+    ]);
+    const offline = defs.filter((d) => d.kind === 'vortex-offline');
+    expect(offline.map((d) => d.name)).toEqual([
+      'vortex_offline_games',
+      'vortex_offline_profiles',
+      'vortex_offline_mods',
+      'vortex_offline_load_order',
+      'vortex_offline_conflicts',
+      'vortex_offline_duplicates',
+      'vortex_offline_stale',
+      'vortex_offline_history',
+      'vortex_offline_info',
+    ]);
+    for (const def of offline) {
+      expect(def.annotations.readOnlyHint, def.name).toBe(true);
+      expect(def.annotations.destructiveHint, def.name).toBe(false);
+      expect(def.annotations.idempotentHint, def.name).toBe(true);
+      expect(def.annotations.openWorldHint, def.name).toBe(false);
     }
   });
 });

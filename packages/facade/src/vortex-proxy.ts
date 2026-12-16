@@ -121,6 +121,10 @@ export const VORTEX_TOOLS: VortexToolDef[] = [
       ...(a.expectedActiveGameId ? { expectedActiveGameId: a.expectedActiveGameId } : {}),
     }),
   },
+  // vortex_offline_* tools are NOT proxied: they are served locally in this
+  // process from a snapshot copy of Vortex state.v2 (src/vortex-offline.ts),
+  // because a running Vortex holds its LevelDB lock against extension-side
+  // reads. See OFFLINE_TOOLS in vortex-offline.ts.
 ];
 
 export class VortexProxy {

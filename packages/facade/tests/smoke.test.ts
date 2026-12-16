@@ -8,7 +8,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, '..', 'dist', 'cli.js');
 
 describe('stdio smoke', () => {
-  it('dist/cli.js starts and answers tools/list with 148 tools', async () => {
+  it('dist/cli.js starts and answers tools/list with 157 tools', async () => {
     expect(existsSync(cli), 'dist/cli.js missing — run npm run build first').toBe(true);
     const proc = spawn(process.execPath, [cli], { stdio: ['pipe', 'pipe', 'pipe'] });
     let out = '';
@@ -33,9 +33,16 @@ describe('stdio smoke', () => {
         await new Promise((r) => setTimeout(r, 200));
       }
       expect(tools, 'no tools/list response').toBeDefined();
-      expect(tools).toHaveLength(148);
+      expect(tools).toHaveLength(157);
       expect(tools!.some((t) => t.name === 'nexus_search_mods')).toBe(true);
       expect(tools!.some((t) => t.name === 'vortex_deploy')).toBe(true);
+      for (const name of [
+        'vortex_offline_games', 'vortex_offline_profiles', 'vortex_offline_mods',
+        'vortex_offline_load_order', 'vortex_offline_conflicts', 'vortex_offline_duplicates',
+        'vortex_offline_stale', 'vortex_offline_history', 'vortex_offline_info',
+      ]) {
+        expect(tools!.some((t) => t.name === name), name).toBe(true);
+      }
     } finally {
       proc.kill();
     }

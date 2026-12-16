@@ -145,13 +145,16 @@ describe('generic dispatch tools', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('pending tools return a clear not-yet-ported error, never silent success', async () => {
-    const { calls, fetchFn } = recorder(() => jsonResponse({}));
+  it('nexus_scrape_page (formerly pending) executes via web fetch and strips markup', async () => {
+    const { calls, fetchFn } = recorder(
+      () => new Response('<html><head><title>T</title></head><body><p>Hello</p></body></html>', { status: 200 }),
+    );
     const facade = createFacade({ fetchFn, env: ENV });
     const r = await facade.callTool('nexus_scrape_page', { url: 'https://www.nexusmods.com/skyrimse/mods/1' });
-    expect(r.isError).toBe(true);
-    expect(r.text).toContain('not yet ported');
-    expect(calls).toHaveLength(0);
+    expect(r.isError).toBe(false);
+    expect(r.text).toContain('Hello');
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe('https://www.nexusmods.com/skyrimse/mods/1');
   });
 
   it('maps Nexus API errors to tool errors with status hints', async () => {

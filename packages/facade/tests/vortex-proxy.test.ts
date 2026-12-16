@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createFacade } from '../src/server.js';
+import { VORTEX_TOOLS } from '../src/vortex-proxy.js';
 
 type FetchCall = { url: string; init: RequestInit };
 
-function rpcFetch(handler: (name: string, args: Record<string, unknown>) => unknown) {
+function rpcFetch(
+  handler: (name: string, args: Record<string, unknown>) => unknown,
+  opts: { rpcError?: string } = {},
+) {
   const calls: FetchCall[] = [];
   const fetchFn = async (url: string, init: RequestInit = {}): Promise<Response> => {
     calls.push({ url, init });
@@ -14,11 +18,22 @@ function rpcFetch(handler: (name: string, args: Record<string, unknown>) => unkn
         status: 200, headers: { 'content-type': 'application/json' },
       });
     }
+    if (opts.rpcError) {
+      return new Response(JSON.stringify({
+        jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: opts.rpcError },
+      }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
     const { name, arguments: args } = msg.params as { name: string; arguments: Record<string, unknown> };
     const result = handler(name, args ?? {});
+    // A handler may return a raw CallToolResult ({ isError, content }) to
+    // simulate an extension-side tool failure instead of a success payload.
+    const isRawResult = result !== null && typeof result === 'object' && !Array.isArray(result)
+      && ('isError' in result || 'content' in result);
+    const toolResult = isRawResult
+      ? result
+      : { content: [{ type: 'text', text: JSON.stringify(result) }] };
     return new Response(JSON.stringify({
-      jsonrpc: '2.0', id: msg.id,
-      result: { content: [{ type: 'text', text: JSON.stringify(result) }] },
+      jsonrpc: '2.0', id: msg.id, result: toolResult,
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
   return { calls, fetchFn: fetchFn as never };
@@ -65,5 +80,21 @@ describe('vortex proxy tools', () => {
     expect(r.isError).toBe(true);
     expect(r.text).toContain('Vortex extension unavailable');
     expect(r.text).toContain('3799');
+  });
+});
+
+describe('vortex_offline_* tools are local, not proxied', () => {
+  it('VORTEX_TOOLS contains only the 8 online proxy tools, in order', () => {
+    expect(VORTEX_TOOLS.map((d) => d.name)).toEqual([
+      'vortex_status',
+      'vortex_list_profiles',
+      'vortex_list_mods',
+      'vortex_list_load_order',
+      'vortex_list_file_conflicts',
+      'vortex_list_mod_rules',
+      'vortex_set_enabled',
+      'vortex_deploy',
+    ]);
+    expect(VORTEX_TOOLS.some((d) => d.name.startsWith('vortex_offline_'))).toBe(false);
   });
 });
