@@ -196,6 +196,25 @@ The extension itself exposes **47 MCP tools** (38 deep/diagnostic + 9 offline) a
 
 Offline honesty box: `vortex_offline_*` reads a **copied snapshot** of `state.v2`, never the live database. While Vortex is running its WAL/MANIFEST are locked on Windows — locked `.log` files are skipped (snapshot reflects last flushed SSTables, slightly stale), and if essential files stay locked the facade tools return a clear error pointing at the live `vortex_*` tools. The extension-side offline tools additionally fall back to live Vortex API state in that case (labelled `state.v2 snapshot (locked) via live Vortex API`). With Vortex closed, offline reads are exact.
 
+## Downloading on a free Nexus account
+
+Vortex's extension API `nexusDownload` (used by `vortex_download_mod` and the bridge) is
+premium-gated per account: on a free account Vortex 2.12 answers every call with the
+toast "Only available to premium users" and starts nothing, even for free files.
+Premium accounts can download straight through the MCP.
+
+Free accounts use the website path, which needs no premium:
+
+1. Open the mod's Files tab and click **Mod manager download** (the `...?file_id=<id>&nmm=1`
+   link). The browser hands the generated `.nxm` link to Vortex, which downloads the file.
+   An agent with browser control clicks it for you; verified live on a free account.
+2. Wait for the download to finish (`vortex_downloads` shows `state: finished`).
+3. Finish in MCP: `vortex_install_download` + `vortex_deploy`.
+
+The facade tools `nexus_get_download_link` / `nexus_download_mod_file` also accept the
+`key`/`expires` pair from a `.nxm` link for direct non-Vortex downloads on free accounts
+(same rule as upstream Talya1412/nexus-mcp).
+
 ## Development
 
 ```bash
