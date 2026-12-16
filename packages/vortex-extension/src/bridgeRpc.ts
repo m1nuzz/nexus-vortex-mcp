@@ -857,6 +857,7 @@ export function createBridgeExecutor(
         });
       }
       case "vortex_install_download": {
+        quietVortexWindow();
         const a = parseBridgeInput(operation, input);
         const validate = (): void => {
           const current = readState(api);
@@ -989,6 +990,7 @@ export function createBridgeExecutor(
       // needed), then click the dialog's free "Download manually" button from the
       // renderer DOM. No browser, no premium.
       const a = parseBridgeInput(operation, input);
+      quietVortexWindow();
       const url = `nxm://${a.game}/mods/${a.modId}/files/${a.fileId}`;
       type ShellShim = { shell?: { openExternal: (u: string) => Promise<void> } };
       const req = (globalThis as { require?: (m: string) => ShellShim }).require;
