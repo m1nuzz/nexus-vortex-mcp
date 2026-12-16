@@ -10,7 +10,9 @@ import { z } from "zod";
 
 import type { types } from "@nexusmods/vortex-api";
 import { log } from "@nexusmods/vortex-api";
+import { createBridgeExecutor, handleBridgeRpcRequest } from "./bridgeRpc";
 import { writeBridgeFiles } from "./bridgeFile";
+import { executeOfflineFromDisk, type OfflineOp } from "./offlineState";
 import { actOnUiDialog, listUiDialogs } from "./uiDialogs";
 import * as control from "./vortexControl";
 
@@ -129,6 +131,85 @@ function registerReadTools(server: McpServer, api: IExtensionApi): void {
   registerDownloadAndRuleTools(server, api);
   registerDiagnosticTools(server, api);
   registerDialogTools(server, api);
+  registerOfflineTools(server, api);
+}
+
+// Offline state.v2 reads (adapted from bimoalfarrabi/vortex-nexus-mcp,
+// MIT — see offlineState.ts attribution). Read-only and always registered:
+// they snapshot-copy the LevelDB and never touch live Vortex state, so they
+// work with Vortex closed and need no write token beyond the request gate.
+function registerOfflineTools(server: McpServer, api: IExtensionApi): void {
+  const jsonText = makeJsonText(api);
+  const offlineGame = {
+    gameId: z
+      .string()
+      .min(1)
+      .max(200)
+      .describe("Vortex game slug, e.g. cyberpunk2077 (see vortex_offline_games)."),
+  };
+  const register = (name: OfflineOp, description: string, inputSchema: z.ZodRawShape): void => {
+    server.registerTool(
+      name,
+      { description, inputSchema: z.object(inputSchema) },
+      async (input: Record<string, unknown>) => ({
+        content: [jsonText(await executeOfflineFromDisk(name, input))],
+      }),
+    );
+  };
+  register(
+    "vortex_offline_games",
+    "OFFLINE (no Vortex needed): list games that have mods recorded in Vortex state.v2, with mod counts. Reads a snapshot copy of the LevelDB; state may be up to ~1 minute stale.",
+    {},
+  );
+  register(
+    "vortex_offline_profiles",
+    "OFFLINE: list Vortex profiles (optionally for one game) and mark the active profile per game. Profile enable state lives in the DB, not on disk folders.",
+    { gameId: z.string().min(1).max(200).optional() },
+  );
+  register(
+    "vortex_offline_mods",
+    "OFFLINE: list mods for a game with enabled state for a profile (defaults to the active profile), Nexus id, version, category name, author. Absence from a profile modState means not enabled there. Paginated.",
+    {
+      ...offlineGame,
+      profileId: z.string().min(1).max(200).optional(),
+      offset: z.number().int().min(0).default(0),
+      limit: z.number().int().min(1).max(200).default(50),
+    },
+  );
+  register(
+    "vortex_offline_load_order",
+    "OFFLINE: current load order for a profile. Returns plugin order when present, otherwise file-based (archive/redmod) orders Vortex stores per deployer, annotated with kind.",
+    {
+      ...offlineGame,
+      profileId: z.string().min(1).max(200).optional(),
+      deployer: z.string().min(1).max(200).optional(),
+    },
+  );
+  register(
+    "vortex_offline_conflicts",
+    "OFFLINE: enabled dependency/variant mods most likely to need a conflict check, plus current load-order names. Vortex stores no resolved conflict graph, so true resolution still needs live Vortex or the Nexus API.",
+    { ...offlineGame, profileId: z.string().min(1).max(200).optional() },
+  );
+  register(
+    "vortex_offline_duplicates",
+    "OFFLINE: mods installed more than once (same Nexus mod id, multiple installs) or same display name duplicates.",
+    { ...offlineGame },
+  );
+  register(
+    "vortex_offline_stale",
+    "OFFLINE: mods where the DB knows a newer Nexus version/file than the installed one (attributes.newestVersion/newestFileId vs installed). Heuristic: compare semantically, may have false positives for un-refreshed mods.",
+    { ...offlineGame },
+  );
+  register(
+    "vortex_offline_history",
+    "OFFLINE: recent mod enable/disable actions recorded in Vortex history (undo stack).",
+    { limit: z.number().int().min(1).max(200).default(50) },
+  );
+  register(
+    "vortex_offline_info",
+    "OFFLINE: game install paths, store, staging dir, game version, deploy state, plus the signed-in Nexus account summary stored in the DB.",
+    { ...offlineGame },
+  );
 }
 
 // Split from one large registerReadTools by domain — vortex_describe/scan_extension_actions/
@@ -1239,7 +1320,23 @@ export function startMcpServer(api: IExtensionApi): http.Server {
   const validateHost = localhostHostValidation();
   const validateOrigin = localhostOriginValidation();
 
+  // One bridge executor (and its job queue) for the life of this server:
+  // iheanyi async jobs must stay pollable across requests via vortex_job.
+  const bridgeExecutor = createBridgeExecutor(api);
+
   const httpServer = http.createServer(async (req, res) => {
+    // iheanyi-compatible bridge surface (POST /rpc) on the SAME server/port
+    // and token as MCP. The localhost Host/Origin validators run first;
+    // handleBridgeRpcRequest then applies the stricter iheanyi checks
+    // (127.0.0.1 host, no Origin, constant-time token, 64 KiB body).
+    if (req.url === "/rpc") {
+      if (!validateHost(req, res) || !validateOrigin(req, res)) {
+        return;
+      }
+      await handleBridgeRpcRequest(req, res, bridgeExecutor, TOKEN);
+      return;
+    }
+
     if (req.url !== "/mcp") {
       res.writeHead(404).end();
       return;
@@ -1276,7 +1373,10 @@ export function startMcpServer(api: IExtensionApi): http.Server {
   });
 
   httpServer.listen(PORT, HOST, () => {
-    log("info", "[vortex-mcp] MCP server listening", { url: `http://${HOST}:${PORT}/mcp` });
+    log("info", "[vortex-mcp] MCP server listening", {
+      url: `http://${HOST}:${PORT}/mcp`,
+      bridgeRpcUrl: `http://${HOST}:${PORT}/rpc`,
+    });
     try {
       writeBridgeFiles(PORT, TOKEN);
     } catch (err) {

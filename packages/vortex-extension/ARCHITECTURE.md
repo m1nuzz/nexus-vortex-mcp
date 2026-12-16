@@ -137,6 +137,28 @@ committing. The read/write access tier isn't part of MCP's `tools/list`
 response, so it stays a small hand-maintained map inside the generator
 script (`ACCESS_TIER` in `scripts/generate-readme-tools-table.mjs`).
 
+## Bridge RPC and offline reads (local merge additions)
+
+`src/bridgeRpc.ts` serves the iheanyi `POST /rpc` contract from the same
+HTTP server as MCP (see README's merge notes for attribution and the exact
+operation list). Two deliberate deviations from the standalone bridge:
+mutations delegate to this package's guarded control layer
+(`setModsEnabled` re-reads state, `deployMods` adds running-game/dialog/
+LOOT handling) instead of raw emits, and the standalone bridge's 15s server
+request timeout is not applied — the shared server also serves MCP calls
+that legitimately run for minutes.
+
+`src/offlineState.ts` is a pure `state.v2` snapshot parser (key/value map
+in, `vortex_offline_*` results out) plus a lazy live loader: snapshot-copy
+the LevelDB to a temp dir, optionally open it with the dynamically imported
+`classic-level`, parse, discard. The live directory is never opened
+directly. The parser is what the unit tests exercise (synthetic fixture);
+the loader is the only part that needs the native dependency.
+`pnpm run build` packages that dependency (win32-x64 N-API prebuild only)
+into `dist/node_modules/` via `scripts/package-classic-level.mjs`, because
+Vortex loads only the plugin folder and never installs deps inside it; the
+loader still fails soft with `offline_unavailable` if it is unavailable.
+
 ## File map
 
 - `src/vortexControl.ts` — `describeApi`/`querySelector`/`queryStatePath` reflect
@@ -155,6 +177,10 @@ undefined`), matching the 2026-07-28 spec's removal of sessions — there is
   has to run in the renderer process: the event listeners and Redux store
   this extension talks to are all renderer-side, so `onceMain` would produce
   a server that reads/writes nothing real.
+- `src/bridgeRpc.ts` — iheanyi `POST /rpc` executor + async jobs + Nexus
+  HTTPS fallback, routed from `mcpServer.ts` on the shared HTTP server.
+- `src/offlineState.ts` — `state.v2` snapshot parser + optional live
+  LevelDB loader; backs the `vortex_offline_*` read tools.
 - `restartVortex` (in `vortexControl.ts`) is the one function that reaches
   outside `@nexusmods/vortex-api` — it calls `window.api.app.relaunch()`,
   Vortex's own Electron preload bridge, the exact path behind Vortex's own
