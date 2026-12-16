@@ -1,20 +1,48 @@
-# nexus-vortex-mcp
+<div align="center">
+  <h1>nexus-vortex-mcp</h1>
+  <p><b>Search Nexus Mods, let your AI agent install your mods, manage Vortex profiles and deploy — all in natural language. STDIO or Streamable HTTP.</b>
+  <div>140 Nexus tools • 17 Vortex tools • 47 extension tools</div>
+  </p>
+</div>
 
-[![CI](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml)
-[![Facade license: MIT](https://img.shields.io/badge/facade-MIT-blue)](LICENSE)
-[![Extension license: GPL-3.0](https://img.shields.io/badge/extension-GPL--3.0-orange)](#license)
-[![Node >=22](https://img.shields.io/badge/node-%3E%3D22-brightgreen)](https://nodejs.org)
-[![MCP SDK v2](https://img.shields.io/badge/MCP-SDK%20v2-8A2BE2)](https://www.npmjs.com/package/@modelcontextprotocol/server)
+<div align="center">
 
-**The unified MCP server for [Nexus Mods](https://www.nexusmods.com) and [Vortex](https://www.nexusmods.com/about/vortex), built for OpenCode, Claude Code, and Codex agents.**
+[![CI](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml/badge.svg?style=flat-square)](https://github.com/m1nuzz/nexus-vortex-mcp/actions/workflows/ci.yml) [![License: MIT facade](https://img.shields.io/badge/License-MIT%20facade-blue.svg?style=flat-square)](LICENSE) [![License: GPL-3.0 extension](https://img.shields.io/badge/License-GPL--3.0%20extension-orange.svg?style=flat-square)](#license) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-v2-8A2BE2?style=flat-square&logo=modelcontextprotocol&logoColor=white)](https://modelcontextprotocol.io/) [![TypeScript](https://img.shields.io/badge/TypeScript-%5E5.7-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/) [![Node](https://img.shields.io/badge/Node-%3E%3D22-brightgreen?style=flat-square&logo=node.js&logoColor=white)](https://nodejs.org/) [![Tools](https://img.shields.io/badge/Tools-157-blue?style=flat-square)](#tool-catalog-and-status)
 
-One TypeScript facade gives an agent the full Nexus Mods catalogue (search, files, downloads, collections, OAuth — **all 140 tools working**) and full control of your local Vortex (list/enable/deploy mods, conflicts, load order, profiles), plus read-only offline access to Vortex state when Vortex is closed. No Python at runtime.
+</div>
+
+---
+
+Nexus Mods catalogue and your local Vortex installation, unified behind one MCP server for OpenCode, Claude Code, and Codex. Search 140 Nexus tools (REST v1 + GraphQL v2), install and deploy mods through Vortex, inspect conflicts and load order, and read Vortex state offline — while your AI agent does the clicking. Zero Python at runtime.
 
 Merged from three upstream projects (see [License](#license) for the matrix):
 
 - **Talya1412/nexus-mcp** (MIT) — 140 Nexus REST v1 + GraphQL v2 tools, ported to TypeScript.
 - **iheanyi/nexusmods-mcp** + **bimoalfarrabi fork** (MIT) — Nexus API via Vortex session reuse, bridge protocol, offline `state.v2` reading.
 - **alandtse/vortex-mcp** (GPL-3.0-only) — the deep Vortex extension (deploy, conflicts, diagnostics) vendored in `packages/vortex-extension/`.
+
+## Let your AI agent install your mods
+
+Stop downloading archives by hand and clicking through Vortex. Connect this server to your coding agent and describe what you want in plain language:
+
+```text
+Install the latest Equipment-EX and Input Loader for Cyberpunk 2077, then deploy.
+Update all my Cyberpunk mods that have a newer version on Nexus, and list what changed.
+Which of my Vortex mods are outdated or conflicting? Disable the broken ones and redeploy.
+Find the best-rated Cyberpunk 2077 visual mods updated for patch 2.51 and install the top three.
+```
+
+The agent searches Nexus, downloads through Vortex, enables, resolves conflicts, and deploys — you just confirm the plan. Read-only inspection works even with Vortex closed; live management asks you to launch Vortex first (see [FAQ](#faq)).
+
+### Manual Vortex vs. nexus-vortex-mcp
+
+| Task | Clicking through Vortex GUI | With nexus-vortex-mcp |
+| :--- | :--- | :--- |
+| Find a mod on Nexus | Browser tabs, manual download | `nexus_search_mods` in chat |
+| Install + enable + deploy | Download → Install → Enable → Deploy clicks | One agent request, typed tool calls |
+| Check what is outdated | Open every mod page | Batch version compare vs Nexus |
+| Inspect conflicts / load order | Several panels | Single tool calls with structured output |
+| Read state without Vortex | Impossible | `vortex_offline_*` snapshot reads |
 
 > Verified live against Vortex 2.12.0 and Cyberpunk 2077 (2.51) on 2026-12-16: facade ↔ extension proxy, bridge `/rpc`, offline snapshot reads, and live Nexus API calls.
 
@@ -166,7 +194,7 @@ Facade registers **157 tools**. Full list: [`docs/TOOLS.md`](docs/TOOLS.md) (gen
 
 The extension itself exposes **47 MCP tools** (38 deep/diagnostic + 9 offline) and the iheanyi-compatible **`POST /rpc`** bridge surface (21 operations, async jobs) on the same port and token.
 
-Offline honesty box: `vortex_offline_*` reads a **copied snapshot** of `state.v2`, never the live database. While Vortex is running its WAL/MANIFEST are locked on Windows — locked `.log` files are skipped (snapshot reflects last flushed SSTables, slightly stale), and if essential files stay locked the tools return a clear error pointing at the live `vortex_*` tools. With Vortex closed, offline reads are exact.
+Offline honesty box: `vortex_offline_*` reads a **copied snapshot** of `state.v2`, never the live database. While Vortex is running its WAL/MANIFEST are locked on Windows — locked `.log` files are skipped (snapshot reflects last flushed SSTables, slightly stale), and if essential files stay locked the facade tools return a clear error pointing at the live `vortex_*` tools. The extension-side offline tools additionally fall back to live Vortex API state in that case (labelled `state.v2 snapshot (locked) via live Vortex API`). With Vortex closed, offline reads are exact.
 
 ## Development
 
@@ -209,6 +237,26 @@ INSTALL_FOR_AGENTS.md       agent-driven install guide
 ## Troubleshooting
 
 Start with the table in [`INSTALL_FOR_AGENTS.md`](INSTALL_FOR_AGENTS.md#troubleshooting): port busy, 401/token mismatch, extension not loading, descriptor missing, write-tier fail-closed, offline snapshot errors while Vortex is running.
+
+## FAQ
+
+**Can my AI agent install mods for me automatically?**
+Yes — that is the point. The agent searches Nexus (`nexus_search_mods`), downloads files (`nexus_download_mod_file`), installs and enables them in your Vortex profile, and deploys, all through typed tool calls. Destructive operations are annotated as such, and write tools fail closed unless the extension token is configured on both sides.
+
+**Is the Nexus API key free?**
+Yes. Any registered Nexus Mods account can create a personal API key (Settings → API Access) at no cost; Premium is not required. There are hourly/daily request limits, and the facade caches reads and surfaces rate-limit headers. The bridge path can also reuse your existing Vortex Nexus session instead of a key.
+
+**Do I need Vortex running?**
+Only for live management. Nexus search/downloads and the `vortex_offline_*` snapshot reads work with Vortex closed (offline reads are exact then; while Vortex holds its database lock, offline tools explain the situation and the live `vortex_*` tools cover the same data). Enable/deploy operations need Vortex running with the extension loaded.
+
+**Which AI clients work with this MCP server?**
+OpenCode, Claude Code, and Codex are covered with ready-made configs above; any MCP client that can launch a local stdio process (or reach the optional Streamable HTTP mode) works too.
+
+**Is Python required?**
+No. The runtime is pure TypeScript on Node ≥ 22. The original Python implementation (Talya1412/nexus-mcp) was ported tool-for-tool; Python only remains in the repository as a development fixture recorder, never in the shipped runtime.
+
+**Which games are supported?**
+Any Vortex-managed game for live/offline reads, and any Nexus game domain for catalogue tools (search, files, downloads). Verified end-to-end on Cyberpunk 2077 (2.51) with Vortex 2.12.0.
 
 ## License
 
