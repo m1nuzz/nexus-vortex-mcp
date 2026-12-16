@@ -6,13 +6,19 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { AppError } from "./bridgeRpc";
 import {
+  LIVE_FALLBACK_SOURCE,
+  OFFLINE_SNAPSHOT_SOURCE,
   OfflineSnapshot,
   classicLevelFromModule,
   defaultStateDir,
+  executeOfflineFromDisk,
   executeOfflineOp,
+  isSnapshotUnavailableError,
+  liveStateFromApi,
   loadLiveSnapshot,
   parseSnapshotEntries,
   snapshotCopy,
+  snapshotFromLiveState,
   type OfflineOp,
 } from "./offlineState";
 
@@ -90,6 +96,138 @@ function snapshot(): OfflineSnapshot {
 
 function run(op: OfflineOp, input: unknown = {}): Record<string, unknown> {
   return executeOfflineOp(snapshot(), op, input) as Record<string, unknown>;
+}
+
+// Live Redux-state fixture: the same logical data as FIXTURE above, in the
+// shape vortexControl's live tools read (persistent.mods[game][mod] with
+// attributes.version / string category / string nexus id, profiles with
+// modState, settings.profiles.lastActiveProfile, the top-level plugin
+// loadOrder record). Deliberate divergences from the DB fixture exercise
+// the live normalizations: category "1" (string), modId "111" (string),
+// version (not modVersion), isPrimary 0 (number), a pendingRemove profile,
+// and confidential/userInfo secrets that must never be projected.
+const LIVE_STATE = {
+  persistent: {
+    mods: {
+      skyrimse: {
+        m1: {
+          id: "m1",
+          state: "installed",
+          type: "",
+          attributes: {
+            modName: "Mod One",
+            modId: 111,
+            version: "1.0",
+            category: "1",
+            author: "Alice",
+            source: "nexus",
+            newestVersion: "2.0",
+            fileName: "modone.zip",
+            fileSize: 123,
+          },
+        },
+        m2: {
+          id: "m2",
+          state: "installed",
+          type: "",
+          attributes: { modName: "Mod One (old)", modId: "111", modVersion: "0.9" },
+        },
+        m3: {
+          id: "m3",
+          state: "installed",
+          type: "",
+          attributes: {
+            modName: "Helper Lib",
+            modId: 333,
+            isPrimary: 0,
+            variant: "v2",
+            installedAsDependency: true,
+          },
+        },
+      },
+      fallout4: {
+        f1: {
+          id: "f1",
+          state: "installed",
+          type: "",
+          attributes: { modName: "FO Mod" },
+        },
+      },
+    },
+    profiles: {
+      p1: {
+        id: "p1",
+        name: "Default",
+        gameId: "skyrimse",
+        lastActivated: 100,
+        modState: { m1: { enabled: true, enabledTime: 5 }, m3: { enabled: true, enabledTime: 6 } },
+      },
+      p2: { id: "p2", name: "Alt", gameId: "skyrimse", lastActivated: 50, modState: {} },
+      p3ghost: {
+        id: "p3ghost",
+        name: "Ghost",
+        gameId: "skyrimse",
+        lastActivated: 10,
+        pendingRemove: true,
+        modState: {},
+      },
+    },
+    categories: { skyrimse: { "1": { name: "Gameplay", order: 0, parentCategory: "0" } } },
+    loadOrders: {
+      p1: {
+        Vortex: [
+          { id: "a", name: "Helper Lib.esp", enabled: true },
+          { id: "b", name: "ModOne.esp", enabled: true },
+        ],
+      },
+    },
+    loadOrder: { p2: [{ id: "c", name: "Skyrim.esm", enabled: true }] },
+    deployment: { deploymentCounter: { skyrimse: 7 }, needToDeploy: { skyrimse: false } },
+    gameMode: { versions: { skyrimse: "1.6.1170" } },
+    history: { historyStacks: { mods: [{ a: 1 }, { a: 2 }] } },
+    nexus: {
+      userInfo: {
+        name: "bob",
+        userId: 42,
+        isPremium: true,
+        isSupporter: false,
+        email: "secret@example.com",
+      },
+    },
+  },
+  settings: {
+    profiles: {
+      activeProfileId: "p1",
+      nextProfileId: "p1",
+      lastActiveProfile: { skyrimse: "p1" },
+    },
+    gameMode: { discovered: { skyrimse: { path: "C:/games/skyrim", store: "steam" } } },
+    mods: { installPath: { skyrimse: "C:/staging/skyrimse" } },
+  },
+  loadOrder: {
+    "ModOne.esp": { loadOrder: 1, enabled: true },
+    "Helper Lib.esp": { loadOrder: 0, enabled: true },
+  },
+  session: { plugins: { pluginList: { "ModOne.esp": { modId: "m1", isNative: false } } } },
+  confidential: { account: { nexus: { APIKey: "confidential-key-that-must-not-leak" } } },
+};
+
+function liveSnapshot(state: unknown = LIVE_STATE): OfflineSnapshot {
+  return snapshotFromLiveState(state);
+}
+
+function runLive(op: OfflineOp, input: unknown = {}): Record<string, unknown> {
+  return executeOfflineOp(liveSnapshot(), op, input, LIVE_FALLBACK_SOURCE) as Record<
+    string,
+    unknown
+  >;
+}
+
+/** Simulates the live-locked MANIFEST failure: snapshotCopy after retries. */
+async function lockedSnapshot(): Promise<OfflineSnapshot> {
+  throw new AppError("state_unavailable", "Could not snapshot Vortex state at X/state.v2.", 503, {
+    causeCode: "EBUSY",
+  });
 }
 
 describe("offlineState parser (synthetic fixture)", () => {
@@ -224,6 +362,304 @@ describe("offlineState parser (synthetic fixture)", () => {
   it("rejects unknown operations", () => {
     expect(() => executeOfflineOp(snapshot(), "vortex_offline_nope" as OfflineOp, {})).toThrowError(
       expect.objectContaining({ code: "unknown_operation" }),
+    );
+  });
+});
+
+describe("snapshotFromLiveState (live API fallback parser)", () => {
+  it("vortex_offline_games lists live games with counts and active profiles", () => {
+    const result = runLive("vortex_offline_games");
+    expect(result["source"]).toBe(LIVE_FALLBACK_SOURCE);
+    const games = result["games"] as Array<Record<string, unknown>>;
+    expect(games[0]).toMatchObject({ gameId: "skyrimse", modCount: 3, activeProfileId: "p1" });
+    expect(games[1]).toMatchObject({ gameId: "fallout4", modCount: 1 });
+  });
+
+  it("vortex_offline_profiles marks active and excludes pendingRemove profiles", () => {
+    const result = runLive("vortex_offline_profiles", { gameId: "skyrimse" });
+    const profiles = result["profiles"] as Array<Record<string, unknown>>;
+    expect(profiles).toHaveLength(2);
+    expect(profiles.find((p) => p["profileId"] === "p1")).toMatchObject({
+      name: "Default",
+      active: true,
+    });
+    expect(profiles.find((p) => p["profileId"] === "p2")).toMatchObject({ active: false });
+  });
+
+  it("vortex_offline_mods normalizes live aliases (version, string category/modId)", () => {
+    const result = runLive("vortex_offline_mods", { gameId: "skyrimse" });
+    expect(result["profileId"]).toBe("p1");
+    expect(result["total"]).toBe(3);
+    expect(result["enabledCount"]).toBe(2);
+    const items = result["items"] as Array<Record<string, unknown>>;
+    expect(items.find((m) => m["modId"] === "m1")).toMatchObject({
+      name: "Mod One",
+      nexusModId: 111,
+      version: "1.0",
+      category: "Gameplay",
+      author: "Alice",
+      enabled: true,
+    });
+    expect(items.find((m) => m["modId"] === "m2")).toMatchObject({
+      nexusModId: 111,
+      version: "0.9",
+      enabled: false,
+    });
+  });
+
+  it("vortex_offline_load_order returns the live file-based order by default", () => {
+    const result = runLive("vortex_offline_load_order", { gameId: "skyrimse" });
+    expect(result["kind"]).toBe("file-based");
+    expect(result["profileId"]).toBe("p1");
+    const entries = result["entries"] as Array<Record<string, unknown>>;
+    expect(entries.map((e) => e["name"])).toEqual(["Helper Lib.esp", "ModOne.esp"]);
+  });
+
+  it("vortex_offline_load_order reads persistent.loadOrder per profile", () => {
+    const result = runLive("vortex_offline_load_order", { gameId: "skyrimse", profileId: "p2" });
+    expect(result["kind"]).toBe("plugin");
+    expect(result["total"]).toBe(1);
+  });
+
+  it("vortex_offline_load_order maps the top-level plugin record for the active profile", () => {
+    const noFileBased = {
+      ...LIVE_STATE,
+      persistent: { ...LIVE_STATE.persistent, loadOrders: undefined },
+    };
+    const result = executeOfflineOp(
+      liveSnapshot(noFileBased),
+      "vortex_offline_load_order",
+      { gameId: "skyrimse" },
+      LIVE_FALLBACK_SOURCE,
+    ) as Record<string, unknown>;
+    expect(result["kind"]).toBe("plugin");
+    expect(result["profileId"]).toBe("p1");
+    const entries = result["entries"] as Array<Record<string, unknown>>;
+    expect(entries.map((e) => e["name"])).toEqual(["Helper Lib.esp", "ModOne.esp"]);
+    expect(entries.find((e) => e["name"] === "ModOne.esp")).toMatchObject({ modId: "m1" });
+  });
+
+  it("vortex_offline_duplicates groups by coerced Nexus id", () => {
+    const result = runLive("vortex_offline_duplicates", { gameId: "skyrimse" });
+    const dups = result["duplicateNexusMods"] as Array<Record<string, unknown>>;
+    expect(dups).toHaveLength(1);
+    expect(dups[0]?.["nexusModId"]).toBe(111);
+    expect(((dups[0] as Record<string, unknown>)["installs"] as unknown[]).length).toBe(2);
+  });
+
+  it("vortex_offline_stale reports live newestVersion candidates", () => {
+    const result = runLive("vortex_offline_stale", { gameId: "skyrimse" });
+    const candidates = result["candidates"] as Array<Record<string, unknown>>;
+    expect(result["totalCandidates"]).toBe(1);
+    expect(candidates[0]).toMatchObject({
+      modId: "m1",
+      installedVersion: "1.0",
+      newestVersion: "2.0",
+    });
+  });
+
+  it("vortex_offline_conflicts surfaces the live dependency/variant mod", () => {
+    const result = runLive("vortex_offline_conflicts", { gameId: "skyrimse" });
+    const candidates = result["enabledDependencyOrVariantMods"] as Array<Record<string, unknown>>;
+    expect(candidates.map((c) => c["modId"])).toEqual(["m3"]);
+    expect(result["loadOrderTotal"]).toBe(2);
+  });
+
+  it("vortex_offline_history and vortex_offline_info map live state without leaking secrets", () => {
+    const history = runLive("vortex_offline_history", { limit: 1 });
+    expect(history["total"]).toBe(2);
+    expect(history["entries"]).toHaveLength(1);
+
+    const info = runLive("vortex_offline_info", { gameId: "skyrimse" });
+    expect(info).toMatchObject({
+      path: "C:/games/skyrim",
+      store: "steam",
+      installPath: "C:/staging/skyrimse",
+      gameVersion: "1.6.1170",
+      deployCounter: 7,
+      needToDeploy: false,
+      account: { name: "bob", userId: 42, isPremium: true, isSupporter: false },
+    });
+    const serialized = JSON.stringify(info);
+    expect(serialized).not.toContain("secret@example.com");
+    expect(serialized).not.toContain("confidential-key-that-must-not-leak");
+  });
+
+  it("rejects state with no persistent hive", () => {
+    for (const bad of [{}, null, undefined, { confidential: { account: {} } }, "nope"]) {
+      expect(() => snapshotFromLiveState(bad)).toThrowError(
+        expect.objectContaining({ code: "offline_unavailable", status: 503 }),
+      );
+    }
+  });
+});
+
+describe("executeOfflineFromDisk live fallback", () => {
+  it("falls back to live state on a locked-snapshot AppError, with honest source", async () => {
+    const result = (await executeOfflineFromDisk(
+      "vortex_offline_mods",
+      { gameId: "skyrimse" },
+      {
+        loadSnapshot: lockedSnapshot,
+        getLiveState: () => LIVE_STATE,
+      },
+    )) as Record<string, unknown>;
+    expect(result["source"]).toBe("state.v2 snapshot (locked) via live Vortex API");
+    expect(result["total"]).toBe(3);
+    expect(result["enabledCount"]).toBe(2);
+    const items = result["items"] as Array<Record<string, unknown>>;
+    expect(items.find((m) => m["modId"] === "m1")).toMatchObject({
+      category: "Gameplay",
+      version: "1.0",
+    });
+  });
+
+  it("falls back on a raw EBUSY errno from the snapshot copy", async () => {
+    const ebusy = Object.assign(
+      new Error("EBUSY: resource busy or locked, copyfile 'MANIFEST-000001'"),
+      {
+        code: "EBUSY",
+      },
+    );
+    const result = (await executeOfflineFromDisk(
+      "vortex_offline_games",
+      {},
+      {
+        loadSnapshot: async () => {
+          throw ebusy;
+        },
+        getLiveState: () => LIVE_STATE,
+      },
+    )) as Record<string, unknown>;
+    expect(result["source"]).toBe(LIVE_FALLBACK_SOURCE);
+    const games = result["games"] as Array<Record<string, unknown>>;
+    expect(games[0]).toMatchObject({ gameId: "skyrimse", modCount: 3 });
+  });
+
+  it("never consults live state when the snapshot succeeds", async () => {
+    let liveConsulted = false;
+    const result = (await executeOfflineFromDisk(
+      "vortex_offline_games",
+      {},
+      {
+        loadSnapshot: async () => snapshot(),
+        getLiveState: () => {
+          liveConsulted = true;
+          return LIVE_STATE;
+        },
+      },
+    )) as Record<string, unknown>;
+    expect(liveConsulted).toBe(false);
+    expect(result["source"]).toBe(OFFLINE_SNAPSHOT_SOURCE);
+  });
+
+  it("propagates non-unavailable snapshot errors without falling back", async () => {
+    let liveConsulted = false;
+    await expect(
+      executeOfflineFromDisk(
+        "vortex_offline_games",
+        {},
+        {
+          loadSnapshot: async () => {
+            throw new AppError("db_corrupt", "LevelDB corruption.", 500);
+          },
+          getLiveState: () => {
+            liveConsulted = true;
+            return LIVE_STATE;
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "db_corrupt" });
+    expect(liveConsulted).toBe(false);
+  });
+
+  it("does not fall back for op-level errors after a successful snapshot load", async () => {
+    let liveConsulted = false;
+    await expect(
+      executeOfflineFromDisk(
+        "vortex_offline_mods",
+        {},
+        {
+          loadSnapshot: async () => snapshot(),
+          getLiveState: () => {
+            liveConsulted = true;
+            return LIVE_STATE;
+          },
+        },
+      ),
+    ).rejects.toMatchObject({ code: "missing_game" });
+    expect(liveConsulted).toBe(false);
+  });
+
+  it("returns a clear offline_unavailable when snapshot and live both fail", async () => {
+    await expect(
+      executeOfflineFromDisk(
+        "vortex_offline_games",
+        {},
+        {
+          loadSnapshot: lockedSnapshot,
+          getLiveState: () => ({}),
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "offline_unavailable",
+      status: 503,
+      message: expect.stringContaining("Could not snapshot Vortex state"),
+    });
+    await expect(
+      executeOfflineFromDisk(
+        "vortex_offline_games",
+        {},
+        {
+          loadSnapshot: lockedSnapshot,
+          getLiveState: () => {
+            throw new Error("Vortex store not initialized yet");
+          },
+        },
+      ),
+    ).rejects.toMatchObject({
+      code: "offline_unavailable",
+      message: expect.stringContaining("Vortex store not initialized yet"),
+    });
+  });
+
+  it("without a live getter, snapshot errors propagate unchanged (previous behavior)", async () => {
+    await expect(
+      executeOfflineFromDisk("vortex_offline_games", {}, { loadSnapshot: lockedSnapshot }),
+    ).rejects.toMatchObject({
+      code: "state_unavailable",
+    });
+  });
+});
+
+describe("isSnapshotUnavailableError / liveStateFromApi", () => {
+  it("classifies only locked/unavailable snapshot errors", () => {
+    expect(isSnapshotUnavailableError(new AppError("state_unavailable", "x", 503))).toBe(true);
+    expect(isSnapshotUnavailableError(new AppError("offline_unavailable", "x", 503))).toBe(true);
+    expect(isSnapshotUnavailableError(new AppError("db_corrupt", "x", 500))).toBe(false);
+    for (const code of ["EBUSY", "EACCES", "EPERM", "ENOENT"]) {
+      expect(isSnapshotUnavailableError(Object.assign(new Error(code), { code }))).toBe(true);
+    }
+    expect(isSnapshotUnavailableError(Object.assign(new Error("EIO"), { code: "EIO" }))).toBe(
+      false,
+    );
+    expect(isSnapshotUnavailableError(new Error("boom"))).toBe(false);
+    expect(isSnapshotUnavailableError(null)).toBe(false);
+    expect(isSnapshotUnavailableError("EBUSY")).toBe(false);
+  });
+
+  it("liveStateFromApi prefers getState, falls back to store.getState", () => {
+    const viaGet = { marker: "get" };
+    const viaStore = { marker: "store" };
+    expect(liveStateFromApi({ getState: () => viaGet, store: { getState: () => viaStore } })).toBe(
+      viaGet,
+    );
+    expect(liveStateFromApi({ store: { getState: () => viaStore } })).toBe(viaStore);
+    expect(() => liveStateFromApi({})).toThrowError(
+      expect.objectContaining({ code: "offline_unavailable" }),
+    );
+    expect(() => liveStateFromApi(null)).toThrowError(
+      expect.objectContaining({ code: "offline_unavailable" }),
     );
   });
 });

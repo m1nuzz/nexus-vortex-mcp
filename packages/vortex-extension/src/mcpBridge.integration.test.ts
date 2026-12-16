@@ -168,7 +168,12 @@ describe("mcpServer + bridgeRpc + offline wiring", () => {
     }
   });
 
-  it("vortex_offline_games reports a clear error when state.v2 is missing", async () => {
+  it("vortex_offline_games falls back to live Vortex API state when the snapshot is missing", async () => {
+    // VORTEX_STATE_DIR points at a nonexistent dir, so the LevelDB snapshot
+    // fails state_unavailable; the fake live state (empty persistent hive)
+    // must serve the op instead, honestly labeled via the `source` field.
+    // (Both-sources-failed -> offline_unavailable is covered by unit tests
+    // in offlineState.test.ts.)
     const res = await request(
       "/mcp",
       {
@@ -180,6 +185,7 @@ describe("mcpServer + bridgeRpc + offline wiring", () => {
       { authorization: `Bearer ${TOKEN}` },
     );
     expect(res.status).toBe(200);
-    expect(res.body).toContain("Could not snapshot Vortex state");
+    expect(res.body).toContain("state.v2 snapshot (locked) via live Vortex API");
+    expect(res.body).toContain('\\"games\\": []');
   });
 });

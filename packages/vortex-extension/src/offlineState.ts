@@ -75,6 +75,15 @@ export function isOfflineOp(op: string): op is OfflineOp {
   return (offlineOps as string[]).includes(op);
 }
 
+/** `source` value when the result really came from a LevelDB snapshot copy. */
+export const OFFLINE_SNAPSHOT_SOURCE = "state.v2 snapshot";
+/**
+ * `source` value when the snapshot copy was locked/unavailable and the result
+ * was rebuilt from the live Vortex API (Redux) state instead. Honest labeling:
+ * snapshot-path results keep {@link OFFLINE_SNAPSHOT_SOURCE} untouched.
+ */
+export const LIVE_FALLBACK_SOURCE = "state.v2 snapshot (locked) via live Vortex API";
+
 // --- value helpers (bimo state.ts, same semantics) --------------------------
 
 export function asRecord(v: Json): Record<string, Json> | undefined {
@@ -431,13 +440,14 @@ export function executeOfflineOp(
   snapshot: OfflineSnapshot,
   operation: OfflineOp,
   input: unknown,
+  source: string = OFFLINE_SNAPSHOT_SOURCE,
 ): unknown {
   const inp = (input ?? {}) as Record<string, unknown>;
   switch (operation) {
     case "vortex_offline_games": {
       const games = snapshot.listGames();
       return {
-        source: "state.v2 snapshot",
+        source,
         games: games.map((g) => ({ ...g, activeProfileId: snapshot.activeProfileId(g.gameId) })),
       };
     }
@@ -451,7 +461,7 @@ export function executeOfflineOp(
         }
       }
       return {
-        source: "state.v2 snapshot",
+        source,
         profiles: profiles.map((p) => ({
           ...p,
           active: p.gameId ? activeByGame[p.gameId] === p.profileId : false,
@@ -464,7 +474,7 @@ export function executeOfflineOp(
       const offset = getInt(inp, "offset", 0, 100_000);
       const limit = Math.max(1, Math.min(200, getInt(inp, "limit", 50, 200)));
       return {
-        source: "state.v2 snapshot",
+        source,
         gameId,
         profileId: pid,
         items: rows.slice(offset, offset + limit),
@@ -485,7 +495,7 @@ export function executeOfflineOp(
       }
       const lo = snapshot.loadOrder(pid, getStr(inp, "deployer"));
       return {
-        source: "state.v2 snapshot",
+        source,
         gameId,
         profileId: pid,
         kind: lo.kind,
@@ -519,7 +529,7 @@ export function executeOfflineOp(
         }
       }
       return {
-        source: "state.v2 snapshot",
+        source,
         gameId,
         duplicateNexusMods: [...byNexus.entries()]
           .filter(([, v]) => v.length > 1)
@@ -577,7 +587,7 @@ export function executeOfflineOp(
         });
       }
       return {
-        source: "state.v2 snapshot",
+        source,
         gameId,
         candidates: stale,
         totalCandidates: stale.length,
@@ -602,7 +612,7 @@ export function executeOfflineOp(
         }
       }
       return {
-        source: "state.v2 snapshot",
+        source,
         gameId,
         profileId: pid,
         note: "Vortex stores no resolved conflict graph (all mod rules are empty in this database). The following are the enabled mods most likely to need a conflict check via the Nexus API or the Plugins tab.",
@@ -613,13 +623,13 @@ export function executeOfflineOp(
     }
     case "vortex_offline_history": {
       const limit = Math.max(1, Math.min(200, getInt(inp, "limit", 50, 200)));
-      return { source: "state.v2 snapshot", ...snapshot.history(limit) };
+      return { source, ...snapshot.history(limit) };
     }
     case "vortex_offline_info": {
       const gameId = gameIdOf(inp);
       const acct = snapshot.userInfo();
       return {
-        source: "state.v2 snapshot",
+        source,
         ...snapshot.gamePaths(gameId),
         account: {
           name: str(acct["name"]),
@@ -711,18 +721,27 @@ export async function snapshotCopy(sourceDir: string): Promise<string> {
         // flushed SSTable state (slightly stale, still consistent). Locked
         // MANIFEST/CURRENT/.ldb files fail the snapshot after retries.
         const code = (err as NodeJS.ErrnoException).code;
-        if (entry.name.endsWith(".log") && (code === "EBUSY" || code === "EPERM" || code === "EACCES")) {
+        if (
+          entry.name.endsWith(".log") &&
+          (code === "EBUSY" || code === "EPERM" || code === "EACCES")
+        ) {
           continue;
         }
         throw err;
       }
     }
     return tmp;
-  } catch {
+  } catch (err) {
+    // Preserve the underlying errno (EBUSY/EACCES/EPERM on a live-locked
+    // MANIFEST/WAL, ENOENT on a missing dir) so callers can tell "locked
+    // because Vortex is running" apart from other failures — and route to
+    // the live-API fallback only for locked/unavailable snapshots.
+    const causeCode = (err as NodeJS.ErrnoException)?.code;
     throw new AppError(
       "state_unavailable",
       `Could not snapshot Vortex state at ${sourceDir}. Is Vortex installed and is the path readable?`,
       503,
+      causeCode ? { causeCode } : undefined,
     );
   }
 }
@@ -830,11 +849,476 @@ export async function loadLiveSnapshot(
   }
 }
 
-/** MCP-tool entry point: load the live snapshot, then run the pure parser. */
+// --- live Vortex API fallback -------------------------------------------------
+// While Vortex is running it holds its LevelDB MANIFEST/WAL open on Windows,
+// so snapshotCopy cannot copy the essential files (EBUSY even after retries)
+// and every vortex_offline_* tool used to fail with state_unavailable. The
+// fallback below rebuilds the same flattened entries from the live Redux
+// state — the same tree vortexControl's live tools (list_profiles/list_mods/
+// list_load_order) read via api.getState()/api.store.getState() — and lets
+// the unchanged OfflineSnapshot parser run over it. Output shapes stay
+// identical; only the `source` field differs, honestly naming the live API.
+// The live DB directory is never opened here either (no LevelDB access at
+// all on this path), and state.confidential is never read.
+
+/** Mod attribute fields the offline parser consumes (plus live aliases). */
+const LIVE_MOD_ATTRIBUTE_FIELDS = [
+  "modName",
+  "name",
+  "customFileName",
+  "modId",
+  "modVersion",
+  "version",
+  "category",
+  "author",
+  "source",
+  "description",
+  "endorsed",
+  "endorsement",
+  "collectionSlug",
+  "variant",
+  "installedAsDependency",
+  "isPrimary",
+  "fileName",
+  "fileSize",
+  "newestVersion",
+  "newestFileId",
+] as const;
+
+function numericValue(v: Json): number | undefined {
+  if (typeof v === "number" && Number.isFinite(v)) {
+    return v;
+  }
+  if (typeof v === "string" && v.trim() !== "") {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return undefined;
+}
+
+function setEntry(entries: Map<string, Json>, key: string, value: Json): void {
+  if (value !== undefined) {
+    entries.set(key, value);
+  }
+}
+
+/** Normalizes a file-based load-order entry list to the parser's entry shape. */
+function liveLoadOrderEntries(v: Json): Array<Record<string, Json>> | undefined {
+  if (!Array.isArray(v)) {
+    return undefined;
+  }
+  const out: Array<Record<string, Json>> = [];
+  for (const raw of v) {
+    if (typeof raw === "string") {
+      out.push({ id: raw, name: raw });
+      continue;
+    }
+    const e = asRecord(raw);
+    if (!e) {
+      continue;
+    }
+    const entry: Record<string, Json> = {};
+    if (typeof e["id"] === "string") {
+      entry["id"] = e["id"];
+    } else if (typeof e["name"] === "string") {
+      entry["id"] = e["name"];
+    }
+    if (typeof e["name"] === "string") {
+      entry["name"] = e["name"];
+    }
+    if (typeof e["enabled"] === "boolean") {
+      entry["enabled"] = e["enabled"];
+    }
+    if (typeof e["modId"] === "string") {
+      entry["modId"] = e["modId"];
+    }
+    if (typeof e["locked"] === "boolean") {
+      entry["locked"] = e["locked"];
+    }
+    if (typeof e["prefix"] === "string") {
+      entry["prefix"] = e["prefix"];
+    }
+    if (entry["id"] !== undefined || entry["name"] !== undefined) {
+      out.push(entry);
+    }
+  }
+  return out;
+}
+
+/**
+ * Converts a plugin-name-keyed load-order record
+ * (`{ "Mod.esp": { loadOrder, enabled } }`, the shape vortexControl's
+ * listLoadOrder reads from the live top-level `loadOrder` key) into the
+ * parser's ordered entry array. Native plugins are forced enabled, matching
+ * listLoadOrder (the engine loads them implicitly; the stored flag lies).
+ */
+function pluginRecordEntries(
+  record: Record<string, Json>,
+  pluginList: Record<string, Json>,
+): Array<Record<string, Json>> {
+  const withIndex = Object.entries(record).map(([plugin, raw]) => {
+    const entryRec = asRecord(raw) ?? {};
+    const meta = asRecord(pluginList[plugin]) ?? asRecord(pluginList[plugin.toLowerCase()]) ?? {};
+    const entry: Record<string, Json> = {
+      id: plugin,
+      name: plugin,
+      enabled: meta["isNative"] === true || entryRec["enabled"] !== false,
+    };
+    if (typeof meta["modId"] === "string") {
+      entry["modId"] = meta["modId"];
+    }
+    return { index: num(entryRec["loadOrder"]) ?? Number.MAX_SAFE_INTEGER, plugin, entry };
+  });
+  return withIndex
+    .toSorted(
+      (a, b) => a.index - b.index || (a.plugin < b.plugin ? -1 : a.plugin > b.plugin ? 1 : 0),
+    )
+    .map(({ entry }) => entry);
+}
+
+/**
+ * Builds an OfflineSnapshot from live Vortex Redux state (unknown-shaped on
+ * purpose: read defensively, skip anything malformed, never touch
+ * `confidential`). Throws `offline_unavailable` when the state carries no
+ * persistent hive at all (store not initialized / not really Vortex state) —
+ * an initialized-but-empty state is valid and yields empty results, exactly
+ * like an empty snapshot would.
+ *
+ * Known partial mappings (live state simply has no per-profile/per-game
+ * equivalent): the top-level plugin `loadOrder` key exists only for the
+ * ACTIVE game/profile, so plugin order for other profiles comes only from a
+ * `persistent.loadOrder[profileId]` slice when present; `gameVersion` needs
+ * `persistent.gameMode.versions`, absent in current Vortex state, so it may
+ * be undefined live; non-numeric category ids lose the name join (the
+ * parser keys categories by number, same as the snapshot path).
+ */
+export function snapshotFromLiveState(state: unknown): OfflineSnapshot {
+  const root = asRecord(state);
+  const persistent = root ? asRecord(root["persistent"]) : undefined;
+  if (!root || !persistent) {
+    throw new AppError(
+      "offline_unavailable",
+      "Live Vortex state is unavailable (no persistent state found). Is Vortex running and initialized?",
+      503,
+    );
+  }
+  const settings = asRecord(root["settings"]) ?? {};
+  const entries = new Map<string, Json>();
+
+  // Mods: persistent.mods[gameId][modId] = { state, attributes }.
+  const modsRoot = asRecord(persistent["mods"]) ?? {};
+  for (const [gameId, modsRaw] of Object.entries(modsRoot)) {
+    const mods = asRecord(modsRaw);
+    if (!mods) {
+      continue;
+    }
+    for (const [modId, modRaw] of Object.entries(mods)) {
+      const mod = asRecord(modRaw);
+      if (!mod) {
+        continue;
+      }
+      const modPrefix = `persistent###mods###${gameId}###${modId}`;
+      setEntry(entries, `${modPrefix}###state`, str(mod["state"]));
+      const attrs = asRecord(mod["attributes"]) ?? {};
+      for (const field of LIVE_MOD_ATTRIBUTE_FIELDS) {
+        const raw = attrs[field];
+        if (raw === undefined) {
+          continue;
+        }
+        const key = `${modPrefix}###attributes###${field}`;
+        if (
+          field === "modId" ||
+          field === "category" ||
+          field === "fileSize" ||
+          field === "newestFileId"
+        ) {
+          // Live attributes often carry these as numeric strings ("111",
+          // category "22"); the parser only accepts numbers.
+          entries.set(key, numericValue(raw) ?? raw);
+        } else if (field === "isPrimary" && typeof raw === "number") {
+          entries.set(key, raw !== 0);
+        } else {
+          entries.set(key, raw);
+        }
+      }
+      // Live aliases the snapshot parser does not read directly: listMods
+      // reads `version`, the parser reads `modVersion` (same for endorsed).
+      if (attrs["modVersion"] === undefined && attrs["version"] !== undefined) {
+        setEntry(entries, `${modPrefix}###attributes###modVersion`, attrs["version"]);
+      }
+      if (attrs["endorsed"] === undefined && attrs["endorsement"] !== undefined) {
+        setEntry(entries, `${modPrefix}###attributes###endorsed`, attrs["endorsement"]);
+      }
+      if (
+        attrs["modName"] === undefined &&
+        attrs["name"] === undefined &&
+        typeof attrs["customFileName"] === "string"
+      ) {
+        setEntry(entries, `${modPrefix}###attributes###name`, attrs["customFileName"]);
+      }
+    }
+  }
+
+  // Categories: persistent.categories[gameId][categoryId] = { name, ... }.
+  const categoriesRoot = asRecord(persistent["categories"]) ?? {};
+  for (const [gameId, dictRaw] of Object.entries(categoriesRoot)) {
+    const dict = asRecord(dictRaw);
+    if (!dict) {
+      continue;
+    }
+    for (const [cid, catRaw] of Object.entries(dict)) {
+      const name = str(asRecord(catRaw)?.["name"]);
+      if (name !== undefined) {
+        setEntry(entries, `persistent###categories###${gameId}###${cid}###name`, name);
+      }
+    }
+  }
+
+  // Profiles: persistent.profiles[profileId] = { id, gameId, name,
+  // lastActivated, modState }. pendingRemove profiles are skipped, matching
+  // vortexControl.listProfiles (the UI hides them too).
+  const profilesRoot = asRecord(persistent["profiles"]) ?? {};
+  for (const [pid, profileRaw] of Object.entries(profilesRoot)) {
+    const profile = asRecord(profileRaw);
+    if (!profile || profile["pendingRemove"] === true) {
+      continue;
+    }
+    const base = `persistent###profiles###${pid}`;
+    setEntry(entries, `${base}###id`, str(profile["id"]) ?? pid);
+    setEntry(entries, `${base}###gameId`, str(profile["gameId"]));
+    setEntry(entries, `${base}###name`, str(profile["name"]));
+    setEntry(entries, `${base}###lastActivated`, num(profile["lastActivated"]));
+    const modState = asRecord(profile["modState"]) ?? {};
+    for (const [mid, msRaw] of Object.entries(modState)) {
+      const ms = asRecord(msRaw);
+      if (!ms) {
+        continue;
+      }
+      setEntry(entries, `${base}###modState###${mid}###enabled`, bool(ms["enabled"]));
+      setEntry(entries, `${base}###modState###${mid}###enabledTime`, num(ms["enabledTime"]));
+      setEntry(entries, `${base}###modState###${mid}###disabledTime`, num(ms["disabledTime"]));
+    }
+  }
+
+  // Active profile per game: settings.profiles.lastActiveProfile[gameId],
+  // with the global active profile as a fallback for its own game.
+  const settingsProfiles = asRecord(settings["profiles"]) ?? {};
+  const lastActiveProfile = asRecord(settingsProfiles["lastActiveProfile"]) ?? {};
+  for (const [gameId, pid] of Object.entries(lastActiveProfile)) {
+    setEntry(entries, `settings###profiles###lastActiveProfile###${gameId}`, str(pid));
+  }
+  const activeProfileIdLive = str(settingsProfiles["activeProfileId"]);
+  if (activeProfileIdLive) {
+    const activeGameId = str(asRecord(profilesRoot[activeProfileIdLive])?.["gameId"]);
+    if (activeGameId && lastActiveProfile[activeGameId] === undefined) {
+      setEntry(
+        entries,
+        `settings###profiles###lastActiveProfile###${activeGameId}`,
+        activeProfileIdLive,
+      );
+    }
+  }
+
+  // Load orders. File-based: persistent.loadOrders[profileId] is a
+  // deployer->entries record (or a bare entries array); the same slice can
+  // also sit at the top level depending on the Vortex version/extension.
+  for (const source of [persistent["loadOrders"], root["loadOrders"]]) {
+    const byProfile = asRecord(source);
+    if (!byProfile) {
+      continue;
+    }
+    for (const [pid, v] of Object.entries(byProfile)) {
+      const direct = liveLoadOrderEntries(v);
+      if (direct) {
+        setEntry(entries, `persistent###loadOrders###${pid}###Vortex`, direct);
+        continue;
+      }
+      const byDeployer = asRecord(v);
+      if (!byDeployer) {
+        continue;
+      }
+      for (const [deployer, arr] of Object.entries(byDeployer)) {
+        const lo = liveLoadOrderEntries(arr);
+        if (lo) {
+          setEntry(entries, `persistent###loadOrders###${pid}###${deployer}`, lo);
+        }
+      }
+    }
+  }
+
+  // Plugin order: persistent.loadOrder[profileId] (array or plugin record),
+  // plus the active game's top-level `loadOrder` record for the active
+  // profile only (that key has no per-profile/per-game keying live).
+  const session = asRecord(root["session"]) ?? {};
+  const pluginList = asRecord(asRecord(session["plugins"])?.["pluginList"]) ?? {};
+  const persistentPluginOrder = asRecord(persistent["loadOrder"]);
+  if (persistentPluginOrder) {
+    for (const [pid, v] of Object.entries(persistentPluginOrder)) {
+      const arr = liveLoadOrderEntries(v);
+      if (arr) {
+        setEntry(entries, `persistent###loadOrder###${pid}`, arr);
+      } else {
+        const rec = asRecord(v);
+        if (rec) {
+          setEntry(
+            entries,
+            `persistent###loadOrder###${pid}`,
+            pluginRecordEntries(rec, pluginList),
+          );
+        }
+      }
+    }
+  }
+  if (activeProfileIdLive && !entries.has(`persistent###loadOrder###${activeProfileIdLive}`)) {
+    const top = root["loadOrder"];
+    const arr = liveLoadOrderEntries(top);
+    if (arr) {
+      setEntry(entries, `persistent###loadOrder###${activeProfileIdLive}`, arr);
+    } else {
+      const rec = asRecord(top);
+      if (rec && Object.keys(rec).length) {
+        setEntry(
+          entries,
+          `persistent###loadOrder###${activeProfileIdLive}`,
+          pluginRecordEntries(rec, pluginList),
+        );
+      }
+    }
+  }
+
+  // Game info (vortex_offline_info): discovered path/store, staging path,
+  // deployment counters, recorded game version when the slice exists.
+  const discovered = asRecord(asRecord(settings["gameMode"])?.["discovered"]) ?? {};
+  for (const [gameId, gRaw] of Object.entries(discovered)) {
+    const g = asRecord(gRaw);
+    if (!g) {
+      continue;
+    }
+    setEntry(entries, `settings###gameMode###discovered###${gameId}###path`, str(g["path"]));
+    setEntry(entries, `settings###gameMode###discovered###${gameId}###store`, str(g["store"]));
+  }
+  const installPath = asRecord(asRecord(settings["mods"])?.["installPath"]) ?? {};
+  for (const [gameId, p] of Object.entries(installPath)) {
+    setEntry(entries, `settings###mods###installPath###${gameId}`, str(p));
+  }
+  const versions = asRecord(asRecord(persistent["gameMode"])?.["versions"]) ?? {};
+  for (const [gameId, v] of Object.entries(versions)) {
+    setEntry(entries, `persistent###gameMode###versions###${gameId}`, str(v));
+  }
+  const deployment = asRecord(persistent["deployment"]) ?? {};
+  const deploymentCounter = asRecord(deployment["deploymentCounter"]) ?? {};
+  for (const [gameId, v] of Object.entries(deploymentCounter)) {
+    setEntry(entries, `persistent###deployment###deploymentCounter###${gameId}`, num(v));
+  }
+  const needToDeploy = asRecord(deployment["needToDeploy"]) ?? {};
+  for (const [gameId, v] of Object.entries(needToDeploy)) {
+    setEntry(entries, `persistent###deployment###needToDeploy###${gameId}`, bool(v));
+  }
+
+  // History: persistent.history.historyStacks.mods (opaque event objects).
+  const historyStacks = asRecord(asRecord(persistent["history"])?.["historyStacks"]);
+  const modsHistory = historyStacks?.["mods"];
+  if (Array.isArray(modsHistory)) {
+    setEntry(entries, "persistent###history###historyStacks###mods", modsHistory);
+  }
+
+  // Account summary: only the four fields vortex_offline_info projects, from
+  // persistent.nexus.userInfo (never the confidential hive).
+  const userInfo = asRecord(asRecord(persistent["nexus"])?.["userInfo"]);
+  if (userInfo) {
+    for (const field of ["name", "userId", "isPremium", "isSupporter"]) {
+      setEntry(entries, `persistent###nexus###userInfo###${field}`, userInfo[field]);
+    }
+  }
+
+  return new OfflineSnapshot(entries);
+}
+
+/**
+ * Reads live Redux state off a Vortex api object: `api.getState()` first
+ * (what mcpServer's redaction funnel uses), then `api.store.getState()`
+ * (what vortexControl uses). Throws `offline_unavailable` when neither
+ * exists — the caller folds that into the both-sources-failed error.
+ */
+export function liveStateFromApi(api: unknown): unknown {
+  const rec = asRecord(api);
+  const getter = rec?.["getState"];
+  if (typeof getter === "function") {
+    return (getter as () => unknown).call(api);
+  }
+  const store = asRecord(rec?.["store"]);
+  const storeGetter = store?.["getState"];
+  if (typeof storeGetter === "function") {
+    return (storeGetter as () => unknown).call(store);
+  }
+  throw new AppError(
+    "offline_unavailable",
+    "Live Vortex API state is unavailable (api exposes no getState/store).",
+    503,
+  );
+}
+
+/**
+ * True only for "snapshot locked/unavailable" failures: the wrapped
+ * state_unavailable/offline_unavailable AppErrors, or a raw errno-style
+ * EBUSY/EACCES/EPERM/ENOENT (e.g. a locked MANIFEST). Anything else (real
+ * corruption, programming errors) must NOT trigger the live fallback.
+ */
+export function isSnapshotUnavailableError(err: unknown): boolean {
+  if (err instanceof AppError) {
+    return err.code === "state_unavailable" || err.code === "offline_unavailable";
+  }
+  const code =
+    err !== null && typeof err === "object" ? (err as { code?: unknown }).code : undefined;
+  return code === "EBUSY" || code === "EACCES" || code === "EPERM" || code === "ENOENT";
+}
+
+export interface OfflineDiskDeps {
+  /** Snapshot loader; defaults to {@link loadLiveSnapshot}. Test seam. */
+  loadSnapshot?: () => Promise<OfflineSnapshot>;
+  /**
+   * Live Redux state getter for the fallback. When omitted there is no
+   * fallback: snapshot errors propagate unchanged (previous behavior).
+   */
+  getLiveState?: () => unknown;
+}
+
+/**
+ * MCP-tool entry point: load the snapshot copy, run the pure parser. When
+ * the snapshot is locked/unavailable (running Vortex on Windows) and a live
+ * state getter was supplied, rebuild the snapshot from live Vortex API
+ * state instead and label the result {@link LIVE_FALLBACK_SOURCE}. Snapshot
+ * successes are never masked: the fallback engages only when loading the
+ * snapshot failed with a locked/unavailable error. When both sources fail,
+ * throws a clear `offline_unavailable` naming both failures.
+ */
 export async function executeOfflineFromDisk(
   operation: OfflineOp,
   input: unknown,
+  deps: OfflineDiskDeps = {},
 ): Promise<unknown> {
-  const snapshot = await loadLiveSnapshot();
+  const loadSnapshot = deps.loadSnapshot ?? ((): Promise<OfflineSnapshot> => loadLiveSnapshot());
+  let snapshot: OfflineSnapshot;
+  try {
+    snapshot = await loadSnapshot();
+  } catch (err) {
+    if (!isSnapshotUnavailableError(err) || deps.getLiveState === undefined) {
+      throw err;
+    }
+    let liveSnapshot: OfflineSnapshot;
+    try {
+      liveSnapshot = snapshotFromLiveState(deps.getLiveState());
+    } catch (liveErr) {
+      const snapMsg = err instanceof Error ? err.message : "state.v2 snapshot unavailable";
+      const liveMsg = liveErr instanceof Error ? liveErr.message : "live Vortex state unavailable";
+      throw new AppError(
+        "offline_unavailable",
+        `${snapMsg} Live Vortex API fallback also unavailable: ${liveMsg}`,
+        503,
+        { snapshotUnavailable: true },
+      );
+    }
+    return executeOfflineOp(liveSnapshot, operation, input, LIVE_FALLBACK_SOURCE);
+  }
   return executeOfflineOp(snapshot, operation, input);
 }

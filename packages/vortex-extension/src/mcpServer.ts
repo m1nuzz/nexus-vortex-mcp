@@ -12,7 +12,7 @@ import type { types } from "@nexusmods/vortex-api";
 import { log } from "@nexusmods/vortex-api";
 import { createBridgeExecutor, handleBridgeRpcRequest } from "./bridgeRpc";
 import { writeBridgeFiles } from "./bridgeFile";
-import { executeOfflineFromDisk, type OfflineOp } from "./offlineState";
+import { executeOfflineFromDisk, liveStateFromApi, type OfflineOp } from "./offlineState";
 import { actOnUiDialog, listUiDialogs } from "./uiDialogs";
 import * as control from "./vortexControl";
 
@@ -136,8 +136,13 @@ function registerReadTools(server: McpServer, api: IExtensionApi): void {
 
 // Offline state.v2 reads (adapted from bimoalfarrabi/vortex-nexus-mcp,
 // MIT — see offlineState.ts attribution). Read-only and always registered:
-// they snapshot-copy the LevelDB and never touch live Vortex state, so they
+// they snapshot-copy the LevelDB and never open the live DB dir, so they
 // work with Vortex closed and need no write token beyond the request gate.
+// While Vortex is running it holds the LevelDB MANIFEST/WAL locked on
+// Windows and the snapshot copy fails EBUSY — the tools then fall back to
+// the live Vortex API state (see executeOfflineFromDisk) and say so in the
+// result's `source` field. The fallback is read-only state access, never a
+// write path.
 function registerOfflineTools(server: McpServer, api: IExtensionApi): void {
   const jsonText = makeJsonText(api);
   const offlineGame = {
@@ -150,9 +155,21 @@ function registerOfflineTools(server: McpServer, api: IExtensionApi): void {
   const register = (name: OfflineOp, description: string, inputSchema: z.ZodRawShape): void => {
     server.registerTool(
       name,
-      { description, inputSchema: z.object(inputSchema) },
+      {
+        description:
+          description +
+          " Falls back to live Vortex API state when the LevelDB snapshot is locked " +
+          "(Vortex running) — the result's `source` field says which path served it.",
+        inputSchema: z.object(inputSchema),
+      },
       async (input: Record<string, unknown>) => ({
-        content: [jsonText(await executeOfflineFromDisk(name, input))],
+        content: [
+          jsonText(
+            await executeOfflineFromDisk(name, input, {
+              getLiveState: () => liveStateFromApi(api),
+            }),
+          ),
+        ],
       }),
     );
   };
