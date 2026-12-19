@@ -210,14 +210,16 @@ download and copies it to the destination with MD5 verification:
 - **Premium or direct-download-enabled files**: Vortex downloads natively through its own
   API (`mode: "native"`). No browser is opened.
 - **Ordinary free-account files**: Nexus only issues the keyed `nxm://...?key=&expires=`
-  link from the logged-in website, so Vortex's free-user dialog has a **Download manually**
-  button that opens the Nexus file page in the default browser. The bridge clicks that
-  button from the renderer DOM (`vortex_dom_click`), but the user still has to press the
-  website's Slow Download button so the keyed link returns to Vortex. This cannot be
-  made browserless through documented Nexus APIs: calling the website
-  `GenerateDownloadUrl` endpoint without a website login session returns an empty result,
-  and Vortex's OAuth token does not create that website session. The MCP therefore
-  automates Vortex's own dialog instead of pretending the browser step does not exist.
+  link from a logged-in website session, so Vortex's free-user dialog has a **Download
+  manually** button that opens the Nexus file page (`?tab=files&file_id=...&nmm=1`) in the
+  default browser. The bridge clicks that button from the renderer DOM (`vortex_dom_click`)
+  and keeps Vortex from raising itself. When that browser already has a logged-in Nexus
+  session, the page sends the keyed `nxm://` link back to Vortex automatically (observed
+  2-3 s after the click); otherwise sign in or start the download on that page. This cannot
+  be made browserless through documented Nexus APIs: website `GenerateDownloadUrl` without
+  a website login session returns an empty result or a Cloudflare challenge, and Vortex's
+  OAuth token does not authenticate the website. The MCP automates Vortex's own dialog
+  and key exchange instead of pretending that browser session step does not exist.
 
 Trigger deduplication counts Vortex download states `init`, `started`, `finalizing`,
 `redirect`, and `finished`; failed or paused records do not block a retry.

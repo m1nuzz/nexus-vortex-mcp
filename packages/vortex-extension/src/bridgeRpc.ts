@@ -1004,7 +1004,7 @@ export function createBridgeExecutor(
           });
           // Avoid an unhandled rejection while the dialog poll runs.
           installPromise.catch(() => undefined);
-          await clickDialogButton(/continue/i, 8_000, () => settled);
+          const clicked = await clickDialogButton(/continue/i, 8_000, () => settled);
           const modId = await installPromise;
           if (!modId || typeof modId === "object") {
             throw new AppError(
@@ -1012,7 +1012,11 @@ export function createBridgeExecutor(
               "Vortex installer did not return an installed mod ID.",
             );
           }
-          return { modId, profileId: a.profileId };
+          return {
+            modId,
+            profileId: a.profileId,
+            dialogClicked: clicked ? (clicked.textContent?.trim() ?? "Continue") : null,
+          };
         });
       }
       case "vortex_set_mod_enabled": {

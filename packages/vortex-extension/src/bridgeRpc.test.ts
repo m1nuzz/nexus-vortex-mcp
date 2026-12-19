@@ -372,7 +372,11 @@ describe("bridgeRpc executor: mutations via async jobs", () => {
     };
     const job = await waitForJob(executor, queued.jobId);
     expect(job.state).toBe("succeeded");
-    expect(job.result).toEqual({ modId: "installed-mod-id", profileId: "p1" });
+    expect(job.result).toEqual({
+      modId: "installed-mod-id",
+      profileId: "p1",
+      dialogClicked: null,
+    });
     expect(control.dispatchAction).toHaveBeenCalledWith(
       expect.anything(),
       "start-install-download",
@@ -758,6 +762,7 @@ describe("bridgeRpc executor: DOM dialogs and quiet window", () => {
     })) as { jobId: string };
     const job = await waitForJob(executor, queued.jobId);
     expect(job.state).toBe("succeeded");
+    expect(job.result).toMatchObject({ dialogClicked: "Continue" });
     expect(clicks).toEqual(["continue"]);
   });
 
