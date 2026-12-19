@@ -122,6 +122,10 @@ export const bridgeSchemas = {
   }),
   vortex_status: z.object({}),
   vortex_download_root: z.object({}),
+  vortex_window_quiet: z.object({
+    holdMs: z.number().int().min(250).max(120_000).optional(),
+    release: z.boolean().optional(),
+  }),
   vortex_dom_click: z.object({
     text: z.string().min(1).max(80),
     timeoutMs: z.number().int().positive().max(60_000).optional(),
@@ -151,6 +155,7 @@ export const bridgeMutations = new Set<BridgeOperation>([
   "vortex_download_mod",
   "vortex_download_nxm",
   "vortex_install_download",
+  "vortex_dom_click",
   "vortex_set_mod_enabled",
   "vortex_deploy",
   "vortex_remove_mod",
@@ -499,16 +504,49 @@ function projectNexus(
   return { data, rateLimit };
 }
 
-// Press a Vortex dialog button by visible text; false when it never appears.
-async function clickDialogButton(re: RegExp, ms: number): Promise<HTMLElement | null> {
+// True when Vortex already has a live download for this file. Direct-download
+// enabled files (and premium accounts) skip the free-user dialog entirely, so
+// the nxm trigger has to watch state as well as the DOM.
+const ACTIVE_DOWNLOAD_STATES = new Set(["init", "started", "finalizing", "redirect", "finished"]);
+
+function hasActiveNexusDownload(state: UnknownRecord, fileId: number): boolean {
+  const files = asRecord(asRecord(asRecord(state["persistent"])?.["downloads"])?.["files"]);
+  if (!files) return false;
+  return Object.values(files).some((raw) => {
+    const d = asRecord(raw);
+    if (!d) return false;
+    const stateName = d["state"];
+    if (typeof stateName !== "string" || !ACTIVE_DOWNLOAD_STATES.has(stateName)) return false;
+    const ids = asRecord(asRecord(asRecord(d["modInfo"])?.["nexus"])?.["ids"]);
+    return Number(ids?.["fileId"]) === fileId;
+  });
+}
+
+function isClickableButton(b: HTMLElement): boolean {
+  if ((b as HTMLButtonElement).disabled === true) return false;
+  if (typeof b.getBoundingClientRect === "function") {
+    const rect = b.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) return false;
+  }
+  return true;
+}
+
+// Press a Vortex dialog button by visible text; null when it never appears or
+// the caller's stop condition fires first.
+async function clickDialogButton(
+  re: RegExp,
+  ms: number,
+  stop?: () => boolean,
+): Promise<HTMLElement | null> {
   if (typeof document === "undefined") return null;
   const deadline = Date.now() + ms;
   for (;;) {
+    if (stop?.()) return null;
     // Keep Vortex behind other windows for the whole dialog lifetime: the flash
     // happens when Vortex activates itself at modal open, before any click.
     quietVortexWindow();
-    const btn = [...document.querySelectorAll("button")].find((b) =>
-      re.test(b.textContent ?? ""),
+    const btn = [...document.querySelectorAll("button")].find(
+      (b) => isClickableButton(b) && re.test(b.textContent ?? ""),
     );
     if (btn) {
       btn.click();
@@ -520,16 +558,82 @@ async function clickDialogButton(re: RegExp, ms: number): Promise<HTMLElement | 
   }
 }
 
-// Keep Vortex from flashing over other windows after bridge-driven clicks.
-function quietVortexWindow(): void {
-  try {
-    const req = (globalThis as {
-      require?: (m: string) => { remote?: { getCurrentWindow?: () => { blur?: () => void } } };
-    }).require;
-    req?.("electron")?.remote?.getCurrentWindow?.()?.blur?.();
-  } catch {
-    // Best effort only.
+type WindowApi = Record<string, unknown>;
+type QuietPatch = {
+  api: WindowApi;
+  originals: Map<string, unknown>;
+  wrappers: Map<string, unknown>;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const QUIET_METHODS = ["show", "focus", "restore", "moveTop"] as const;
+const DEFAULT_QUIET_MS = 15_000;
+
+let quietPatch: QuietPatch | null = null;
+
+function windowApi(): WindowApi | null {
+  const g = globalThis as { window?: { api?: { window?: unknown } } };
+  const api = g.window?.api?.window;
+  return api !== null && typeof api === "object" ? (api as WindowApi) : null;
+}
+
+/**
+ * Keep Vortex from raising itself while a bridge-driven dialog is open.
+ *
+ * The renderer's bringToFront path calls window.api.window.setAlwaysOnTop(id,
+ * true) -> show(id) -> setAlwaysOnTop(id, false). Patching those methods to
+ * resolved promises suppresses the raise without touching the main process or
+ * requiring @electron/remote (which hangs this renderer). Manual activation
+ * from the taskbar still works because it does not go through these methods.
+ */
+function quietVortexWindow(holdMs = DEFAULT_QUIET_MS): boolean {
+  const api = windowApi();
+  if (!api) return false;
+  if (!quietPatch || quietPatch.api !== api) {
+    releaseQuietWindow();
+    const originals = new Map<string, unknown>();
+    const wrappers = new Map<string, unknown>();
+    for (const name of QUIET_METHODS) {
+      const original = api[name];
+      if (typeof original !== "function") continue;
+      const wrapper = (): Promise<void> => Promise.resolve();
+      originals.set(name, original);
+      wrappers.set(name, wrapper);
+      api[name] = wrapper;
+    }
+    const originalTop = api["setAlwaysOnTop"];
+    if (typeof originalTop === "function") {
+      const wrapper = (id: string, alwaysOnTop: boolean): Promise<unknown> =>
+        alwaysOnTop
+          ? Promise.resolve()
+          : (originalTop as (id: string, alwaysOnTop: boolean) => Promise<unknown>)(
+              id,
+              alwaysOnTop,
+            );
+      originals.set("setAlwaysOnTop", originalTop);
+      wrappers.set("setAlwaysOnTop", wrapper);
+      api["setAlwaysOnTop"] = wrapper;
+    }
+    if (wrappers.size === 0) return false;
+    quietPatch = { api, originals, wrappers, timer: null };
   }
+  const patch = quietPatch;
+  if (patch.timer !== null) clearTimeout(patch.timer);
+  const bounded = Math.min(Math.max(holdMs, 250), 120_000);
+  patch.timer = setTimeout(() => releaseQuietWindow(), bounded);
+  patch.timer.unref?.();
+  return true;
+}
+
+function releaseQuietWindow(): boolean {
+  const patch = quietPatch;
+  if (!patch) return false;
+  if (patch.timer !== null) clearTimeout(patch.timer);
+  for (const [name, wrapper] of patch.wrappers) {
+    if (patch.api[name] === wrapper) patch.api[name] = patch.originals.get(name);
+  }
+  quietPatch = null;
+  return true;
 }
 
 // Ask Vortex to refresh a soon-expiring OAuth token, then re-read state.
@@ -802,7 +906,8 @@ export function createBridgeExecutor(
             const modInfo = asRecord(d["modInfo"]);
             const nexus = asRecord(modInfo?.["nexus"]);
             const ids = asRecord(nexus?.["ids"]);
-            // No local paths or signed URLs: same projection as iheanyi.
+            // No signed URLs. Local path and hash are exposed so the facade can
+            // copy the finished Vortex download and verify its MD5.
             return {
               downloadId,
               state: d["state"],
@@ -889,12 +994,17 @@ export function createBridgeExecutor(
           validate();
           // Vortex may ask "Install options" (replace vs variant) while the
           // event is in flight; press the default Replace/Continue ourselves so
-          // installs stay hands-off.
+          // installs stay hands-off. Stop polling as soon as the install settles.
+          let settled = false;
           const installPromise = callbackEvent(api, "start-install-download", [
             a.downloadId,
             { allowAutoEnable: false, profileId: a.profileId },
-          ]);
-          await clickDialogButton(/continue/i, 8_000);
+          ]).finally(() => {
+            settled = true;
+          });
+          // Avoid an unhandled rejection while the dialog poll runs.
+          installPromise.catch(() => undefined);
+          await clickDialogButton(/continue/i, 8_000, () => settled);
           const modId = await installPromise;
           if (!modId || typeof modId === "object") {
             throw new AppError(
@@ -986,56 +1096,103 @@ export function createBridgeExecutor(
     }
 
     if (operation === "vortex_download_nxm") {
-      // Free accounts: hand the file to Vortex over the nxm:// protocol (no key
-      // needed), then click the dialog's free "Download manually" button from the
-      // renderer DOM. No browser, no premium.
+      // Hand the file to Vortex over the nxm:// protocol, then either let its
+      // native API download run (premium or direct-download-enabled file) or
+      // press the free-user dialog's "Download manually" button from the DOM.
+      // That button opens the Nexus file page in the default browser; Nexus
+      // only issues the keyed link a free account needs from that page.
       const a = parseBridgeInput(operation, input);
-      quietVortexWindow();
+      quietVortexWindow(10_000);
       const url = `nxm://${a.game}/mods/${a.modId}/files/${a.fileId}`;
-      type ShellShim = { shell?: { openExternal: (u: string) => Promise<void> } };
-      const req = (globalThis as { require?: (m: string) => ShellShim }).require;
-      const el = req?.("electron");
-      if (!el?.shell) throw new AppError("no_shell", "Renderer shell.openExternal unavailable.", 501);
-      await el.shell.openExternal(url);
+      try {
+        type ShellApi = { openUrl?: (u: string) => Promise<unknown> };
+        const shellApi = (globalThis as { window?: { api?: { shell?: ShellApi } } }).window?.api
+          ?.shell;
+        if (shellApi?.openUrl) {
+          await shellApi.openUrl(url);
+        } else {
+          type ShellShim = { shell?: { openExternal: (u: string) => Promise<void> } };
+          const req = (globalThis as { require?: (m: string) => ShellShim }).require;
+          const el = req?.("electron");
+          if (!el?.shell) {
+            throw new AppError("no_shell", "Renderer shell.openExternal unavailable.", 501);
+          }
+          await el.shell.openExternal(url);
+        }
+      } catch (err) {
+        releaseQuietWindow();
+        throw err;
+      }
+      if (hasActiveNexusDownload(readState(api), a.fileId)) {
+        quietVortexWindow(5_000);
+        return { started: true, url, mode: "native" };
+      }
+      if (typeof document === "undefined") {
+        releaseQuietWindow();
+        throw new AppError("dialog_timeout", "Vortex did not show the Download mod dialog.", 408);
+      }
       const deadline = Date.now() + 15_000;
       for (;;) {
-        quietVortexWindow();
-        const btn = [...document.querySelectorAll("button")].find((b) =>
-          /download manually/i.test(b.textContent ?? ""),
+        quietVortexWindow(30_000);
+        if (hasActiveNexusDownload(readState(api), a.fileId)) {
+          quietVortexWindow(5_000);
+          return { started: true, url, mode: "native" };
+        }
+        const btn = [...document.querySelectorAll("button")].find(
+          (b) => isClickableButton(b) && /download manually/i.test(b.textContent ?? ""),
         );
         if (btn) {
           btn.click();
-          quietVortexWindow();
-          return { started: true, url };
+          quietVortexWindow(30_000);
+          return { started: true, url, mode: "dialog" };
         }
-        if (Date.now() > deadline) {
-          throw new AppError("dialog_timeout", "Vortex did not show the Download mod dialog.", 408);
-        }
+        if (Date.now() > deadline) break;
         await new Promise((r) => setTimeout(r, 50));
       }
+      releaseQuietWindow();
+      throw new AppError("dialog_timeout", "Vortex did not show the Download mod dialog.", 408);
     }
 
     if (operation === "vortex_dom_click") {
       // Click a renderer-DOM button by visible text (Vortex dialogs are React
       // markup in the same renderer, so the bridge can press them itself).
       const a = parseBridgeInput(operation, input);
-      const hit = await clickDialogButton(new RegExp(a.text, "i"), a.timeoutMs ?? 10_000);
+      let pattern: RegExp;
+      try {
+        pattern = new RegExp(a.text, "i");
+      } catch {
+        throw new AppError(
+          "invalid_pattern",
+          "text must be a valid regular expression.",
+          400,
+        );
+      }
+      const hit = await clickDialogButton(pattern, a.timeoutMs ?? 10_000);
       if (!hit) {
         throw new AppError("dialog_timeout", `No button matching /${a.text}/ appeared.`, 408);
       }
       return { clicked: true, text: hit.textContent?.trim() };
     }
 
+    if (operation === "vortex_window_quiet") {
+      const a = parseBridgeInput(operation, input);
+      if (a.release === true) {
+        return { quieted: false, patched: [], released: releaseQuietWindow() };
+      }
+      const holdMs = a.holdMs ?? DEFAULT_QUIET_MS;
+      const quieted = quietVortexWindow(holdMs);
+      return {
+        quieted,
+        patched: quietPatch ? [...quietPatch.wrappers.keys()] : [],
+        holdMs,
+      };
+    }
+
     if (operation === "vortex_download_root") {
       const st = asRecord(readState(api)["settings"]);
-      const gm = asRecord(st?.["gameMode"]);
-      const disc = asRecord(gm?.["discovered"]);
-      const g = disc ? Object.values(disc)[0] as Record<string, unknown> : null;
-      return {
-        root: st?.["downloads"] ?? st?.["downloadPath"] ?? null,
-        settingKeys: Object.keys(st ?? {}).slice(0, 40),
-        gameKeys: g ? Object.keys(g).slice(0, 40) : null,
-      };
+      const raw = st?.["downloads"] ?? st?.["downloadPath"] ?? null;
+      const rootPath = typeof raw === "string" ? raw : asRecord(raw)?.["path"] ?? null;
+      return { root: { path: rootPath } };
     }
 
     if (operation.startsWith("nexus_")) {

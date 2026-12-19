@@ -203,19 +203,31 @@ premium-gated per account: on a free account Vortex 2.12 answers every call with
 toast "Only available to premium users" and starts nothing, even for free files.
 Premium accounts can download straight through the MCP.
 
-Free accounts download natively through Vortex itself, no browser and no premium:
+When no `key`/`expires` is given, `nexus_download_mod_file` asks Vortex to handle a
+keyless `nxm://` link instead (`vortex_download_nxm`), then waits for the finished
+download and copies it to the destination with MD5 verification:
 
-1. The bridge hands the file to Vortex over the `nxm://` protocol; Vortex opens its own
-   "Download mod" dialog.
-2. The bridge clicks the dialog's free **Download manually** button from the renderer DOM
-   and Vortex's download manager fetches the file (throttled free tier).
-3. `vortex_downloads` reports `state: finished` with the local path and MD5; the facade
-   copies the file to your destination and verifies the MD5.
+- **Premium or direct-download-enabled files**: Vortex downloads natively through its own
+  API (`mode: "native"`). No browser is opened.
+- **Ordinary free-account files**: Nexus only issues the keyed `nxm://...?key=&expires=`
+  link from the logged-in website, so Vortex's free-user dialog has a **Download manually**
+  button that opens the Nexus file page in the default browser. The bridge clicks that
+  button from the renderer DOM (`vortex_dom_click`), but the user still has to press the
+  website's Slow Download button so the keyed link returns to Vortex. This cannot be
+  made browserless through documented Nexus APIs: calling the website
+  `GenerateDownloadUrl` endpoint without a website login session returns an empty result,
+  and Vortex's OAuth token does not create that website session. The MCP therefore
+  automates Vortex's own dialog instead of pretending the browser step does not exist.
 
-`nexus_download_mod_file` does all of this automatically when no `key`/`expires` is given:
-it triggers the native download (skipping the trigger when the file is already in the
-download list), waits for completion, and writes the verified file to disk. The bridge
-operations behind it are `vortex_download_nxm`, `vortex_downloads` and `vortex_download_root`.
+Trigger deduplication counts Vortex download states `init`, `started`, `finalizing`,
+`redirect`, and `finished`; failed or paused records do not block a retry.
+
+`vortex_window_quiet` suppresses Vortex raising itself while a dialog is being handled.
+It patches `window.api.window` methods (`show`, `focus`, `restore`, `moveTop`,
+`setAlwaysOnTop(id, true)`) to resolved promises for a bounded `holdMs` window
+(default 15 s, max 120 s), then restores the originals; `{ "release": true }` restores
+immediately. Manual taskbar activation still works. `vortex_install_download` also uses
+this and auto-clicks the install dialog's **Continue** button.
 
 ## Development
 

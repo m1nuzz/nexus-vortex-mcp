@@ -1,7 +1,7 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@nexusmods/vortex-api", () => ({
   log: vi.fn(),
@@ -650,6 +650,199 @@ describe("handleBridgeRpcRequest (HTTP)", () => {
     });
     expect(res.status).toBe(404);
     expect(JSON.parse(res.body).error.code).toBe("profile_not_found");
+  });
+});
+
+describe("bridgeRpc executor: DOM dialogs and quiet window", () => {
+  let state: FakeState;
+  const g = globalThis as { document?: unknown; require?: unknown; window?: unknown };
+
+  beforeEach(() => {
+    state = fakeState();
+    vi.mocked(control.dispatchAction).mockReset();
+    vi.mocked(control.dispatchAction).mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    await createBridgeExecutor(fakeApi(fakeState()))("vortex_window_quiet", {
+      release: true,
+    }).catch(() => undefined);
+    delete g.document;
+    delete g.require;
+    delete g.window;
+  });
+
+  it("vortex_dom_click rejects an invalid regex with 400", async () => {
+    const executor = createBridgeExecutor(fakeApi(state));
+    await expect(executor("vortex_dom_click", { text: "(" })).rejects.toMatchObject({
+      code: "invalid_pattern",
+      status: 400,
+    });
+  });
+
+  it("vortex_dom_click clicks a matching button", async () => {
+    const clicks: string[] = [];
+    g.document = {
+      querySelectorAll: () => [
+        { textContent: "Install options Continue", click: () => clicks.push("continue") },
+      ],
+    };
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_dom_click", { text: "continue", timeoutMs: 500 });
+    expect(r).toMatchObject({ clicked: true, text: "Install options Continue" });
+    expect(clicks).toEqual(["continue"]);
+  });
+
+  it("vortex_dom_click times out safely without a renderer document", async () => {
+    const executor = createBridgeExecutor(fakeApi(state));
+    await expect(
+      executor("vortex_dom_click", { text: "continue", timeoutMs: 500 }),
+    ).rejects.toMatchObject({ code: "dialog_timeout", status: 408 });
+  });
+
+  it("vortex_download_nxm opens nxm:// and clicks Download manually", async () => {
+    const openExternal = vi.fn(async () => undefined);
+    const clicks: string[] = [];
+    g.require = (m: string) =>
+      m === "electron" ? { shell: { openExternal } } : null;
+    g.document = {
+      querySelectorAll: () => [
+        { textContent: "Download manually", click: () => clicks.push("manual") },
+      ],
+    };
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_download_nxm", {
+      game: "skyrimspecialedition",
+      modId: 1,
+      fileId: 2,
+    });
+    expect(openExternal).toHaveBeenCalledWith("nxm://skyrimspecialedition/mods/1/files/2");
+    expect(r).toMatchObject({ started: true });
+    expect(clicks).toEqual(["manual"]);
+  });
+
+  it("vortex_download_nxm returns dialog_timeout without a renderer document", async () => {
+    g.require = () => ({ shell: { openExternal: async () => undefined } });
+    const executor = createBridgeExecutor(fakeApi(state));
+    await expect(
+      executor("vortex_download_nxm", {
+        game: "skyrimspecialedition",
+        modId: 1,
+        fileId: 2,
+      }),
+    ).rejects.toMatchObject({ code: "dialog_timeout", status: 408 });
+  });
+
+  it("vortex_install_download presses Continue while the install callback is pending", async () => {
+    let release: (value: string) => void = () => undefined;
+    const pending = new Promise<string>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(control.dispatchAction).mockReturnValue(pending as never);
+    const clicks: string[] = [];
+    g.document = {
+      querySelectorAll: () => [
+        {
+          textContent: "Continue",
+          click: () => {
+            clicks.push("continue");
+            release("installed-mod-id");
+          },
+        },
+      ],
+    };
+    const executor = createBridgeExecutor(fakeApi(state));
+    const queued = (await executor("vortex_install_download", {
+      downloadId: "d1",
+      profileId: "p1",
+    })) as { jobId: string };
+    const job = await waitForJob(executor, queued.jobId);
+    expect(job.state).toBe("succeeded");
+    expect(clicks).toEqual(["continue"]);
+  });
+
+  it("vortex_install_download fails fast when the install rejects without a dialog", async () => {
+    vi.mocked(control.dispatchAction).mockRejectedValue(new Error("install failed"));
+    const executor = createBridgeExecutor(fakeApi(state));
+    const queued = (await executor("vortex_install_download", {
+      downloadId: "d1",
+      profileId: "p1",
+    })) as { jobId: string };
+    const started = Date.now();
+    const job = await waitForJob(executor, queued.jobId);
+    expect(job.state).toBe("failed");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  it("vortex_window_quiet reports false without a renderer window API", async () => {
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_window_quiet", {});
+    expect(r).toMatchObject({ quieted: false, patched: [] });
+  });
+
+  it("vortex_window_quiet suppresses raise calls and restores them", async () => {
+    const calls: string[] = [];
+    const originalShow = vi.fn(async () => {
+      calls.push("show");
+    });
+    const originalTop = vi.fn(async (_id: number, flag: boolean) => {
+      calls.push(`top:${flag}`);
+    });
+    const api = {
+      show: originalShow,
+      focus: vi.fn(async () => undefined),
+      restore: vi.fn(async () => undefined),
+      moveTop: vi.fn(async () => undefined),
+      setAlwaysOnTop: originalTop,
+    };
+    g.window = { api: { window: api } };
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_window_quiet", { holdMs: 5_000 });
+    expect(r).toMatchObject({
+      quieted: true,
+      patched: ["show", "focus", "restore", "moveTop", "setAlwaysOnTop"],
+    });
+    await api.show();
+    await api.setAlwaysOnTop(1, true);
+    await api.setAlwaysOnTop(1, false);
+    expect(originalShow).not.toHaveBeenCalled();
+    expect(originalTop).toHaveBeenCalledTimes(1);
+    expect(originalTop).toHaveBeenCalledWith(1, false);
+    const released = await executor("vortex_window_quiet", { release: true });
+    expect(released).toMatchObject({ quieted: false, released: true });
+    await api.show();
+    expect(originalShow).toHaveBeenCalledTimes(1);
+  });
+
+  it("vortex_download_nxm treats an existing native download as started", async () => {
+    const openExternal = vi.fn(async () => undefined);
+    g.require = (m: string) =>
+      m === "electron" ? { shell: { openExternal } } : null;
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_download_nxm", {
+      game: "skyrimspecialedition",
+      modId: 111,
+      fileId: 222,
+    });
+    expect(r).toMatchObject({ started: true, mode: "native" });
+  });
+
+  it("vortex_download_nxm prefers window.api.shell.openUrl", async () => {
+    const openUrl = vi.fn(async () => undefined);
+    g.window = { api: { shell: { openUrl } } };
+    g.document = {
+      querySelectorAll: () => [
+        { textContent: "Download manually", click: () => undefined },
+      ],
+    };
+    const executor = createBridgeExecutor(fakeApi(state));
+    const r = await executor("vortex_download_nxm", {
+      game: "skyrimspecialedition",
+      modId: 1,
+      fileId: 2,
+    });
+    expect(openUrl).toHaveBeenCalledWith("nxm://skyrimspecialedition/mods/1/files/2");
+    expect(r).toMatchObject({ started: true, mode: "dialog" });
   });
 });
 

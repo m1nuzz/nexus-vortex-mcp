@@ -172,7 +172,7 @@ async function downloadModFile(client: NexusClient, args: Args): Promise<string>
   if (key === null || expires === null) {
     // Free accounts: let Vortex download natively (nxm protocol + its own free
     // "Download manually" button), then copy the file to disk with hash checks.
-    const viaVortex = await downloadViaVortex(domain, modId, fileId, destination);
+    const viaVortex = await downloadViaVortex(domain, modId, fileId, destination, maxBytes);
     if (viaVortex !== null) return viaVortex;
   }
 
@@ -1411,6 +1411,14 @@ async function findUnrepliedComments(client: NexusClient, args: Args): Promise<s
   });
 }
 
+const ACTIVE_VORTEX_DOWNLOAD_STATES = new Set([
+  'init',
+  'started',
+  'finalizing',
+  'redirect',
+  'finished',
+]);
+
 /**
  * Free-account native path: Vortex downloads the file itself (nxm protocol +
  * its free "Download manually" button), then we copy it to disk and verify the
@@ -1421,14 +1429,20 @@ async function downloadViaVortex(
   modId: number,
   fileId: number,
   destination: string | null,
+  maxBytes: number,
 ): Promise<string | null> {
   const proxy = new VortexProxy();
   const existing = await proxy
-    .bridge('vortex_downloads', { gameId: domain, limit: 100 })
+    .bridge('vortex_downloads', { gameId: domain, limit: 500 })
     .catch(() => null) as
     | { items?: Array<{ nexusFileId?: number; state?: string }> }
     | null;
-  const have = (existing?.items ?? []).some((d) => d.nexusFileId === fileId);
+  // Only finished or in-flight downloads count: a failed/paused record must not
+  // block a retry (Vortex would never show the nxm dialog for it). Vortex's
+  // live states are init/started/finalizing/redirect/finished.
+  const have = (existing?.items ?? []).some(
+    (d) => d.nexusFileId === fileId && ACTIVE_VORTEX_DOWNLOAD_STATES.has(String(d.state ?? '')),
+  );
   if (!have) {
     try {
       await proxy.bridge('vortex_download_nxm', { game: domain, modId, fileId });
@@ -1440,7 +1454,7 @@ async function downloadViaVortex(
   let fileMd5: string | null = null;
   for (let i = 0; i < 150; i++) {
     const res = (await proxy
-      .bridge('vortex_downloads', { gameId: domain, limit: 100 })
+      .bridge('vortex_downloads', { gameId: domain, limit: 500 })
       .catch(() => null)) as
       | { items?: Array<{ nexusFileId?: number; state?: string; path?: string | null; md5?: string | null }> }
       | null;
@@ -1451,8 +1465,8 @@ async function downloadViaVortex(
       if (localPath && !isAbsolute(localPath)) {
         const rootRes = (await proxy
           .bridge('vortex_download_root', {})
-          .catch(() => null)) as { root?: { path?: string } } | null;
-        const root = rootRes?.root?.path;
+          .catch(() => null)) as { root?: string | { path?: string } } | null;
+        const root = typeof rootRes?.root === 'string' ? rootRes.root : rootRes?.root?.path;
         if (root) {
           const perGame = join(root, domain, localPath);
           const atRoot = join(root, localPath);
@@ -1477,14 +1491,31 @@ async function downloadViaVortex(
     .trim()
     .replace(/^[. ]+|[. ]+$/g, '');
   if (!filename) filename = `${domain}_mod${modId}_file${fileId}.bin`;
+  // Windows reserved device names (CON, NUL, COM1...) are not creatable.
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(filename)) filename = `_${filename}`;
   const outPath = resolve(join(destDir, filename));
-  const src = readFileSync(localPath);
+  const rel = relative(destDir, outPath);
+  if (rel.startsWith('..') || rel === '') {
+    throw new NexusApiError(`filename '${filename}' escapes the destination directory.`);
+  }
+  let src: Buffer;
+  try {
+    src = readFileSync(localPath);
+  } catch {
+    // Stale Vortex record: let the caller fall back to the HTTP path.
+    return null;
+  }
+  if (src.length > maxBytes) {
+    throw new NexusApiError(`file exceeded max_bytes=${maxBytes}; nothing was copied.`);
+  }
   const md5 = createHash('md5').update(src).digest('hex');
   if (fileMd5 !== null && md5 !== fileMd5.toLowerCase()) {
     throw new NexusApiError(`vortex download md5 mismatch: ${md5} != ${fileMd5}`);
   }
   const existed = existsSync(outPath);
-  writeFileSync(outPath, src);
+  const tmpPath = join(destDir, `.${filename}.${process.pid}.part`);
+  writeFileSync(tmpPath, src);
+  renameSync(tmpPath, outPath);
   return JSON.stringify({
     file: outPath,
     bytes: src.length,

@@ -127,6 +127,105 @@ describe('hand-ported core tools (mocked fetch, no live Nexus)', () => {
     vi.unstubAllGlobals();
   });
 
+  it('treats a started Vortex download as in flight and skips a new nxm trigger', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createHash } = await import('node:crypto');
+    const dir = mkdtempSync(join(tmpdir(), 'nvm-'));
+    const src = join(dir, 'source.zip');
+    writeFileSync(src, 'hello');
+    const md5 = createHash('md5').update('hello').digest('hex');
+    let nxmCalls = 0;
+    let polls = 0;
+    const bridge = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { operation: string };
+      if (body.operation === 'vortex_download_nxm') {
+        nxmCalls++;
+        return jsonResponse({ result: { started: true } });
+      }
+      polls += 1;
+      const state = polls <= 1 ? 'started' : 'finished';
+      return jsonResponse({
+        result: { items: [{ nexusFileId: 2, state, path: src, md5 }] },
+      });
+    });
+    vi.stubGlobal('fetch', bridge);
+    const { fetchFn } = recorder(() => jsonResponse([]));
+    const facade = createFacade({ fetchFn, env: ENV });
+    const r = await facade.callTool('nexus_download_mod_file', {
+      domain_name: 'skyrimse', mod_id: 1, file_id: 2, destination: dir,
+    });
+    expect(r.isError).toBe(false);
+    expect(nxmCalls).toBe(0);
+    vi.unstubAllGlobals();
+  });
+
+  it('skips the nxm trigger when a finished Vortex download already exists', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createHash } = await import('node:crypto');
+    const dir = mkdtempSync(join(tmpdir(), 'nvm-'));
+    const src = join(dir, 'source.zip');
+    writeFileSync(src, 'hello');
+    const md5 = createHash('md5').update('hello').digest('hex');
+    let nxmCalls = 0;
+    const bridge = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { operation: string };
+      if (body.operation === 'vortex_download_nxm') {
+        nxmCalls++;
+        return jsonResponse({ result: { started: true } });
+      }
+      return jsonResponse({
+        result: { items: [{ nexusFileId: 2, state: 'finished', path: src, md5 }] },
+      });
+    });
+    vi.stubGlobal('fetch', bridge);
+    const { fetchFn } = recorder(() => jsonResponse([]));
+    const facade = createFacade({ fetchFn, env: ENV });
+    const r = await facade.callTool('nexus_download_mod_file', {
+      domain_name: 'skyrimse', mod_id: 1, file_id: 2, destination: dir,
+    });
+    expect(r.isError).toBe(false);
+    expect(nxmCalls).toBe(0);
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves a relative Vortex path against a string download root', async () => {
+    const { mkdirSync, mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createHash } = await import('node:crypto');
+    const root = mkdtempSync(join(tmpdir(), 'nvm-root-'));
+    const dir = mkdtempSync(join(tmpdir(), 'nvm-'));
+    const nested = join(root, 'skyrimse', 'sub');
+    mkdirSync(nested, { recursive: true });
+    const src = join(nested, 'source.zip');
+    writeFileSync(src, 'hello');
+    const md5 = createHash('md5').update('hello').digest('hex');
+    const bridge = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as { operation: string };
+      if (body.operation === 'vortex_download_root') return jsonResponse({ result: { root } });
+      if (body.operation === 'vortex_download_nxm') return jsonResponse({ result: { started: true } });
+      return jsonResponse({
+        result: { items: [{ nexusFileId: 2, state: 'finished', path: 'sub/source.zip', md5 }] },
+      });
+    });
+    vi.stubGlobal('fetch', bridge);
+    const { fetchFn } = recorder(() => jsonResponse([]));
+    const facade = createFacade({ fetchFn, env: ENV });
+    const r = await facade.callTool('nexus_download_mod_file', {
+      domain_name: 'skyrimse', mod_id: 1, file_id: 2, destination: dir,
+    });
+    expect(r.isError).toBe(false);
+    const parsed = JSON.parse(r.text) as { file: string; verified: boolean; bytes: number };
+    expect(parsed.verified).toBe(true);
+    expect(parsed.bytes).toBe(5);
+    expect(parsed.file).toBe(join(dir, 'source.zip'));
+    vi.unstubAllGlobals();
+  });
+
   it('rejects invalid domain slugs before any request', async () => {
     const { calls, fetchFn } = recorder(() => jsonResponse({}));
     const facade = createFacade({ fetchFn, env: ENV });
